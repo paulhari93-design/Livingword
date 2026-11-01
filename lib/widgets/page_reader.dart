@@ -4,6 +4,8 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 
+import 'marker_text.dart';
+
 /// One block of text to lay out on pages: a heading line or a paragraph.
 class PageBlock {
   final String text;
@@ -28,11 +30,15 @@ class PageBlock {
 /// Text on a page, drawn exactly as the pages were measured (no app-wide text style or
 /// phone language mixed in, which made the drawn text a little taller than measured, so
 /// the last line was cut off).
-Widget pageText(BuildContext context, InlineSpan span, TextAlign align) => RichText(
-      text: span,
-      textAlign: align,
-      textDirection: TextDirection.ltr,
-      textScaler: MediaQuery.textScalerOf(context),
+/// Highlights are drawn like a marker pen (see [MarkerText]).
+Widget pageText(BuildContext context, InlineSpan span, TextAlign align) => MarkerText(
+      span: span,
+      builder: (s) => RichText(
+        text: s,
+        textAlign: align,
+        textDirection: TextDirection.ltr,
+        textScaler: MediaQuery.textScalerOf(context),
+      ),
     );
 
 /// The part of a block shown on a page (a long paragraph goes on over pages).
@@ -402,6 +408,19 @@ class PageReaderState extends State<PageReader> with SingleTickerProviderStateMi
     setState(() => _offset = o.clamp(-_extent, _extent));
   }
 
+  double _vDrag = 0; // up / down movement of a swipe (in left / right page mode)
+
+  void _verticalEnd(double velocity) {
+    final d = _vDrag;
+    _vDrag = 0;
+    if (_settling) return;
+    if (d < -50 || velocity < -400) {
+      turn(1); // swiped up: next page
+    } else if (d > 50 || velocity > 400) {
+      turn(-1); // swiped down: previous page
+    }
+  }
+
   void _dragEnd(double velocity) {
     if (_settling) return;
     final d = _drag;
@@ -530,9 +549,17 @@ class PageReaderState extends State<PageReader> with SingleTickerProviderStateMi
         onHorizontalDragStart: side ? (d) => _dragStart(d.localPosition.dy) : null,
         onHorizontalDragUpdate: side ? (d) => _dragUpdate(d.delta.dx, d.localPosition.dy) : null,
         onHorizontalDragEnd: side ? (d) => _dragEnd(d.primaryVelocity ?? 0) : null,
-        onVerticalDragStart: upDown ? (d) => _dragStart(d.localPosition.dx) : null,
-        onVerticalDragUpdate: upDown ? (d) => _dragUpdate(d.delta.dy, d.localPosition.dx) : null,
-        onVerticalDragEnd: upDown ? (d) => _dragEnd(d.primaryVelocity ?? 0) : null,
+        // Up / down: for readers used to scrolling, swiping up turns to the next page
+        // (and down to the previous one), with the same page turn.
+        onVerticalDragStart: upDown
+            ? (d) => _dragStart(d.localPosition.dx)
+            : (side ? (_) => _vDrag = 0 : null),
+        onVerticalDragUpdate: upDown
+            ? (d) => _dragUpdate(d.delta.dy, d.localPosition.dx)
+            : (side ? (d) => _vDrag += d.delta.dy : null),
+        onVerticalDragEnd: upDown
+            ? (d) => _dragEnd(d.primaryVelocity ?? 0)
+            : (side ? (d) => _verticalEnd(d.primaryVelocity ?? 0) : null),
         child: ClipRect(child: Stack(fit: StackFit.expand, children: layers)),
       );
     });

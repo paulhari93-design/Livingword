@@ -13,6 +13,7 @@ import '../models/highlight.dart';
 import '../services/pdf_export.dart';
 import '../theme/reading_theme.dart';
 import '../theme/text_settings.dart';
+import '../widgets/marker_text.dart';
 import '../widgets/marking.dart';
 import 'bible_mode_switch.dart';
 import 'bible_books_screen.dart' show ChapterProgressLine;
@@ -144,6 +145,8 @@ class _BibleReaderScreenState extends State<BibleReaderScreen> {
     _ts?.removeListener(_textChanged);
     bibleSplit.removeListener(_onModeChanged);
     _pages.dispose();
+    _flipView?.dispose();
+    if (_systemBarsHidden) SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     super.dispose();
   }
 
@@ -176,7 +179,7 @@ class _BibleReaderScreenState extends State<BibleReaderScreen> {
   void _goTo(int chapter) {
     if (chapter < 1 || chapter > widget.book.chapterCount) return;
     if (_inPages) {
-      _reader.currentState?.goToParagraph(chapter * 1000);
+      _pagesToChapter(chapter);
       return;
     }
     _pages.animateToPage(chapter - 1, duration: const Duration(milliseconds: 300), curve: Curves.easeOut);
@@ -264,7 +267,7 @@ class _BibleReaderScreenState extends State<BibleReaderScreen> {
     );
     if (picked != null) {
       if (_inPages) {
-        _reader.currentState?.goToParagraph(picked * 1000);
+        _pagesToChapter(picked);
       } else {
         _pages.jumpToPage(picked - 1);
       }
@@ -278,7 +281,63 @@ class _BibleReaderScreenState extends State<BibleReaderScreen> {
   bool get _inPages => pageMode.value.on && _half == null && !appSplitOpen.value;
 
   final _reader = GlobalKey<PageReaderState>();
-  bool _bars = true; // the top bar and chapter buttons are shown (tap to hide / show)
+  // Like the Messages: the pages open full screen; a tap shows the top bar and the page
+  // shrinks into a row of pages (with a slider and the chapter buttons); tap again to read.
+  bool _bars = false;
+  bool _systemBarsHidden = false; // the phone's status bar is hidden (full screen)
+  int _pageNo = 0, _pageCount = 0;
+  PageController? _flipView;
+  int _flipPage = 0;
+  int _flipStart = 0; // the page that was open when the row of pages opened
+  int? _backPage; // "Back to …": the page read before jumping to another one
+
+  /// A tap on the page: let go of the chosen words, or open / close the row of pages.
+  void _onPageTap() {
+    if (_psel != null) {
+      setState(() => _psel = null);
+    } else if (_bars) {
+      _closePageView();
+    } else {
+      _openPageView();
+    }
+  }
+
+  /// Page mode: turn to [chapter]; with the row of pages open, it moves there too.
+  void _pagesToChapter(int chapter) {
+    final st = _reader.currentState;
+    if (st == null) return;
+    st.goToParagraph(chapter * 1000);
+    if (_bars) {
+      final page = st.pageOfParagraph(chapter * 1000);
+      setState(() => _flipPage = page);
+      if (_flipView?.hasClients ?? false) _flipView!.jumpToPage(page);
+    }
+  }
+
+  void _openPageView() {
+    _flipView?.dispose();
+    _flipPage = _pageNo;
+    _flipStart = _pageNo;
+    _flipView = PageController(initialPage: _pageNo, viewportFraction: 0.68);
+    setState(() => _bars = true);
+  }
+
+  /// Back to full-screen reading, on [page] (or the page that was open).
+  void _closePageView({int? page}) {
+    if (page != null && page != _pageNo) {
+      _backPage = _pageNo; // remember where the reading was, for "Back to …"
+      _reader.currentState?.goTo(page);
+    }
+    setState(() => _bars = false);
+  }
+
+  /// Hides the phone's status bar while reading pages full screen; shows it otherwise.
+  void _syncSystemBars() {
+    final hide = mounted && _inPages && _ready && !_bars;
+    if (hide == _systemBarsHidden) return;
+    _systemBarsHidden = hide;
+    SystemChrome.setEnabledSystemUIMode(hide ? SystemUiMode.immersiveSticky : SystemUiMode.edgeToEdge);
+  }
   double _topInset = 0;
   final Map<int, List<Highlight>> _taMarksAll = {}, _enMarksAll = {};
   int _marksVersion = 0;
@@ -331,6 +390,11 @@ class _BibleReaderScreenState extends State<BibleReaderScreen> {
       }
     }
 
+    final taS = showTa ? runs.first.text!.length : -1;
+    final taE = showTa ? taS + _tamil![c - 1][v].length : -1;
+    final enS = showEn ? (both ? taE + 1 : runs.first.text!.length) : -1;
+    final enE = showEn ? enS + _english![c - 1][v].length : -1;
+    _layout[c * 1000 + v] = (taS, taE, enS, enE);
     if (showTa) {
       add(_tamil![c - 1][v], _taMarksAll[c] ?? const [],
           base.copyWith(fontFamily: t.family('ta'), fontFamilyFallback: t.fallback('ta'), fontStyle: t.fontStyle('ta')));
@@ -369,7 +433,7 @@ class _BibleReaderScreenState extends State<BibleReaderScreen> {
   List<PageBlock> _pageBlocks(TextStyle base, Color numberColor) {
     final t = ts.value;
     final key = '${_mode.name}|$_fontSize|${base.color?.toARGB32()}|${t.tamilFont}|${t.englishFont}|'
-        '${t.lineHeight}|${t.justify}|$_marksVersion';
+        '${t.lineHeight}|${t.justify}|${t.color}|$_marksVersion';
     if (key == _blocksKey && _blocks != null) return _blocks!;
     final blocks = <PageBlock>[];
     final total = widget.book.chapterCount;
@@ -387,11 +451,13 @@ class _BibleReaderScreenState extends State<BibleReaderScreen> {
       for (var v = 0; v < count; v++) {
         final runs = _verseRuns(c, v, base, numberColor);
         final text = runs.map((r) => r.text ?? '').join();
+        final id = c * 1000 + v;
+        _blockText[id] = text;
         blocks.add(PageBlock(text, base,
             align: t.align,
             spaceAfter: both ? 18 : 12,
-            paragraph: c * 1000 + v,
-            spans: (s, e) => _cut(runs, s, e)));
+            paragraph: id,
+            spans: (s, e) => _cutChosen(id, runs, s, e)));
       }
     }
     _blocksKey = key;
@@ -399,6 +465,16 @@ class _BibleReaderScreenState extends State<BibleReaderScreen> {
   }
 
   void _onPagesMoved(int page, int count, int paragraph, double fraction) {
+    if (page != _lastPage) {
+      _lastPage = page;
+      if (_psel != null) setState(() => _psel = null); // turning the page lets go of the chosen words
+    }
+    if (page != _pageNo || count != _pageCount) {
+      setState(() {
+        _pageNo = page;
+        _pageCount = count;
+      });
+    }
     final c = paragraph ~/ 1000;
     if (c >= 1 && c != _chapter) {
       setState(() => _chapter = c);
@@ -415,6 +491,465 @@ class _BibleReaderScreenState extends State<BibleReaderScreen> {
         if (k >= 1) BibleProgress.instance.update(widget.book.number, k, 1);
       }
     }
+  }
+
+
+  // ---- page mode: choosing words to highlight (long press, like the Messages) ----
+
+  final Map<int, (int, int, int, int)> _layout = {}; // verse id -> Tamil / English start, end
+  final Map<int, String> _blockText = {}; // verse id -> its text on the page
+  final Map<String, BuildContext> _pieceCtx = {}; // "id:start:end" -> where it is drawn
+  ({int p1, int s1, int p2, int e2})? _psel; // chosen: from verse id p1 char s1 to p2 char e2
+  (int, int, int)? _anchor;
+  Offset? _magnifierAt;
+  bool _toolbarColours = false;
+  int _lastPage = -1;
+
+  (int, int)? _pselIn(int id) {
+    final s = _psel;
+    final len = _blockText[id]?.length ?? 0;
+    if (s == null || id < s.p1 || id > s.p2) return null;
+    final a = id == s.p1 ? s.s1 : 0, b = id == s.p2 ? s.e2 : len;
+    return a < b ? (a, b) : null;
+  }
+
+  /// Part of a verse for a page, with the chosen words tinted.
+  List<InlineSpan> _cutChosen(int id, List<TextSpan> runs, int s, int e) {
+    final chosen = _pselIn(id);
+    if (chosen == null) return _cut(runs, s, e);
+    final tint = Theme.of(context).colorScheme.primary.withValues(alpha: 0.28);
+    final out = <InlineSpan>[];
+    var at = 0;
+    for (final r in runs) {
+      final text = r.text ?? '';
+      final a = math.max(s, at), b = math.min(e, at + text.length);
+      if (a < b) {
+        final cuts = {a, b, chosen.$1.clamp(a, b), chosen.$2.clamp(a, b)}.toList()..sort();
+        for (var k = 0; k + 1 < cuts.length; k++) {
+          final x = cuts[k], y = cuts[k + 1];
+          if (x >= y) continue;
+          final inside = x >= chosen.$1 && y <= chosen.$2;
+          out.add(TextSpan(
+            text: text.substring(x - at, y - at),
+            style: inside ? (r.style ?? const TextStyle()).copyWith(backgroundColor: tint) : r.style,
+          ));
+        }
+      }
+      at += text.length;
+    }
+    return out;
+  }
+
+  static RenderParagraph? _paragraphOf(BuildContext c) {
+    if (!c.mounted) return null;
+    RenderObject? r = c.findRenderObject();
+    while (r != null && r is! RenderParagraph) {
+      RenderObject? child;
+      r.visitChildren((x) => child ??= x);
+      r = child;
+    }
+    final p = r as RenderParagraph?;
+    return p != null && p.attached && p.hasSize ? p : null;
+  }
+
+  List<(int, int, int, RenderParagraph)> _visibleText() {
+    final out = <(int, int, int, RenderParagraph)>[];
+    for (final (p, s, e) in _reader.currentState?.visiblePieces ?? const <(int, int, int)>[]) {
+      final c = _pieceCtx['$p:$s:$e'];
+      final r = c == null ? null : _paragraphOf(c);
+      if (r != null) out.add((p, s, e, r));
+    }
+    return out;
+  }
+
+  (int, int, int)? _wordAt(Offset global) {
+    (int, int, int)? best;
+    var bestD = double.infinity;
+    for (final (p, s, e, r) in _visibleText()) {
+      final rect = r.localToGlobal(Offset.zero) & r.size;
+      if (rect.width < 3 || rect.height < 3) continue;
+      final dx = global.dx < rect.left ? rect.left - global.dx : (global.dx > rect.right ? global.dx - rect.right : 0.0);
+      final dy = global.dy < rect.top ? rect.top - global.dy : (global.dy > rect.bottom ? global.dy - rect.bottom : 0.0);
+      final d = dx + dy * 3;
+      if (d >= bestD) continue;
+      final inside = Offset(global.dx.clamp(rect.left + 1, rect.right - 1), global.dy.clamp(rect.top + 1, rect.bottom - 1));
+      final pos = r.getPositionForOffset(r.globalToLocal(inside));
+      final w = r.getWordBoundary(pos);
+      var ws = w.start, we = w.end;
+      final text = _blockText[p] ?? '';
+      while (we > ws && s + we - 1 < text.length && text[s + we - 1].trim().isEmpty) {
+        we--;
+      }
+      if (we <= ws) {
+        ws = pos.offset.clamp(0, e - s).toInt();
+        we = (ws + 1).clamp(0, e - s).toInt();
+      }
+      bestD = d;
+      best = (p, s + ws, s + we);
+    }
+    return best;
+  }
+
+  void _bSelectStart(Offset global) {
+    final w = _wordAt(global);
+    if (w == null) return;
+    HapticFeedback.selectionClick();
+    setState(() {
+      _anchor = w;
+      _toolbarColours = false;
+      _magnifierAt = global;
+      _psel = (p1: w.$1, s1: w.$2, p2: w.$1, e2: w.$3);
+    });
+  }
+
+  void _bSelectMove(Offset global) {
+    final a = _anchor;
+    final w = _wordAt(global);
+    if (a == null || w == null) return;
+    final before = w.$1 < a.$1 || (w.$1 == a.$1 && w.$2 < a.$2);
+    setState(() {
+      _magnifierAt = global;
+      _psel = before ? (p1: w.$1, s1: w.$2, p2: a.$1, e2: a.$3) : (p1: a.$1, s1: a.$2, p2: w.$1, e2: w.$3);
+    });
+  }
+
+  (Offset, double)? _caret(int p, int offset, {bool atEnd = false}) {
+    for (final (pp, s, e, r) in _visibleText()) {
+      if (pp != p || offset < s || offset > e) continue;
+      final pos = TextPosition(offset: offset - s, affinity: atEnd ? TextAffinity.upstream : TextAffinity.downstream);
+      final local = r.getOffsetForCaret(pos, Rect.zero);
+      final h = r.getFullHeightForCaret(pos) ?? (_fontSize * 1.6);
+      return (r.localToGlobal(local), h);
+    }
+    return null;
+  }
+
+  void _bDragHandle(bool isStart, Offset global, double lineHeight) {
+    final sel = _psel;
+    if (sel == null) return;
+    final aim = global + Offset(0, isStart ? lineHeight * 0.5 + 16 : -(lineHeight * 0.5 + 16));
+    final w = _wordAt(aim);
+    if (w == null) return;
+    var (p1, s1, p2, e2) = (sel.p1, sel.s1, sel.p2, sel.e2);
+    if (isStart) {
+      (p1, s1) = (w.$1, w.$2);
+    } else {
+      (p2, e2) = (w.$1, w.$3);
+    }
+    if (p1 > p2 || (p1 == p2 && s1 >= e2)) {
+      final t = (p1, s1);
+      (p1, s1) = (p2, e2 == 0 ? 0 : e2 - 1);
+      (p2, e2) = (t.$1, t.$2 + 1);
+    }
+    setState(() {
+      _magnifierAt = global;
+      _psel = (p1: p1, s1: s1, p2: p2, e2: e2);
+    });
+  }
+
+  /// Each chosen part, as (Tamil? false / English? true, chapter, verse, start, end) in the verse.
+  void _forEachChosen(void Function(bool en, int c, int v, int s, int e) f) {
+    final sel = _psel;
+    if (sel == null) return;
+    final ids = _layout.keys.where((id) => id >= sel.p1 && id <= sel.p2).toList()..sort();
+    for (final id in ids) {
+      final r = _pselIn(id);
+      if (r == null) continue;
+      final (taS, taE, enS, enE) = _layout[id]!;
+      void part(bool en, int a, int b) {
+        if (a < 0) return;
+        final x = math.max(r.$1, a) - a, y = math.min(r.$2, b) - a;
+        if (x < y) f(en, id ~/ 1000, id % 1000, x, y);
+      }
+
+      part(false, taS, taE);
+      part(true, enS, enE);
+    }
+  }
+
+  List<String> _versesOf(int c, bool en) => en ? _english![c - 1] : (_tamil?[c - 1] ?? const []);
+  List<Highlight> _marksOf(int c, bool en) => (en ? _enMarksAll : _taMarksAll).putIfAbsent(c, () => []);
+
+  List<(int, int, int)> _mirrorIn(int c, bool en, int v, int s, int e) {
+    final ta = _versesOf(c, false), eng = _versesOf(c, true);
+    if (ta.isEmpty || eng.isEmpty) return const [];
+    final align = List<int>.generate(ta.length, (i) => math.min(i, eng.length - 1));
+    return mirrorRange(fromTamil: !en, align: align, from: _versesOf(c, en), to: _versesOf(c, !en), p: v, s: s, e: e);
+  }
+
+  void _saveChapters(Set<int> chapters) {
+    final b = widget.book.number;
+    for (final c in chapters) {
+      _store.saveHighlights('bible_ta_${b}_$c', _marksOf(c, false));
+      _store.saveHighlights('bible_en_${b}_$c', _marksOf(c, true));
+    }
+  }
+
+  void _bApply(MarkStyle style, [HighlightColor color = HighlightColor.yellow]) {
+    final changed = <int>{};
+    _forEachChosen((en, c, v, s, e) {
+      final on = applyMark(_marksOf(c, en), _versesOf(c, en), v, s, e, style, color);
+      for (final r in _mirrorIn(c, en, v, s, e)) {
+        applyMark(_marksOf(c, !en), _versesOf(c, !en), r.$1, r.$2, r.$3, style, color, add: on);
+      }
+      changed.add(c);
+    });
+    _saveChapters(changed);
+    setState(() {
+      _psel = null;
+      _marksVersion++;
+    });
+  }
+
+  void _bDelete() {
+    final changed = <int>{};
+    _forEachChosen((en, c, v, s, e) {
+      _marksOf(c, en).removeWhere((h) => h.overlaps(v, s, e));
+      for (final r in _mirrorIn(c, en, v, s, e)) {
+        _marksOf(c, !en).removeWhere((h) => h.overlaps(r.$1, r.$2, r.$3));
+      }
+      changed.add(c);
+    });
+    _saveChapters(changed);
+    setState(() {
+      _psel = null;
+      _marksVersion++;
+    });
+  }
+
+  bool _chosenHasMarks() {
+    var found = false;
+    _forEachChosen((en, c, v, s, e) {
+      if (_marksOf(c, en).any((h) => h.overlaps(v, s, e))) found = true;
+    });
+    return found;
+  }
+
+  /// "John 3:16" / "John 3:16-18" for the chosen words, and their text.
+  (String, String, bool) _chosenText() {
+    final parts = <String>[];
+    int? c1, v1, c2, v2;
+    var en = false;
+    _forEachChosen((e, c, v, s, x) {
+      final t = _versesOf(c, e)[v].substring(s, x).trim();
+      if (t.isNotEmpty) parts.add(t);
+      c1 ??= c;
+      v1 ??= v;
+      c2 = c;
+      v2 = v;
+      if (parts.length == 1) en = e;
+    });
+    if (c1 == null) return ('', '', false);
+    final ref = c1 == c2
+        ? (v1 == v2 ? '$_bookName $c1:${v1! + 1}' : '$_bookName $c1:${v1! + 1}-${v2! + 1}')
+        : '$_bookName $c1:${v1! + 1} – $c2:${v2! + 1}';
+    return (parts.join(' '), ref, en);
+  }
+
+  void _bCopy() {
+    final (text, ref, _) = _chosenText();
+    Clipboard.setData(ClipboardData(text: '$ref\n$text'));
+    setState(() => _psel = null);
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text(_mode == BibleMode.tamil ? 'நகலெடுக்கப்பட்டது' : 'Copied'),
+        duration: const Duration(seconds: 1)));
+  }
+
+  void _bNote() {
+    final (text, ref, _) = _chosenText();
+    sendToNotes(context, text, ref);
+    setState(() => _psel = null);
+  }
+
+  void _bShare() {
+    final (text, ref, en) = _chosenText();
+    ShareQuote.share(context,
+        quote: text, source: '$ref${en ? ' (KJV)' : ''}', style: ts.value.style(context, en ? 'en' : 'ta', Colors.black));
+    setState(() => _psel = null);
+  }
+
+  Future<void> _bBookmark() async {
+    final sel = _psel;
+    if (sel == null) return;
+    final c = sel.p1 ~/ 1000, v = sel.p1 % 1000;
+    final en = _mode == BibleMode.english;
+    final verses = _versesOf(c, en);
+    final text = v < verses.length ? verses[v] : '';
+    final r = await BookmarkStore.instance.add(Bookmark(
+      kind: 'bible',
+      lang: en ? 'en' : 'ta',
+      code: '${widget.book.number}',
+      place: c,
+      verse: v,
+      title: '$_bookName $c:${v + 1}',
+      snippet: text.length > 140 ? '${text.substring(0, 140)}…' : text,
+      at: DateTime.now(),
+    ));
+    if (!mounted) return;
+    setState(() => _psel = null);
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      content: Text(BookmarkStore.message(r, en)),
+      duration: Duration(seconds: r == BookmarkResult.full ? 4 : 1),
+    ));
+  }
+
+  /// One verse (or part of it) on a page: long press chooses words; a tap lets go of
+  /// the chosen words, or shows / hides the bars.
+  Widget _biblePiece(PageBlock b, int start, int end) {
+    final id = b.paragraph;
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTapUp: (_) => _onPageTap(),
+      onLongPressStart: (d) => _bSelectStart(d.globalPosition),
+      onLongPressMoveUpdate: (d) => _bSelectMove(d.globalPosition),
+      onLongPressEnd: (_) => setState(() => _magnifierAt = null),
+      child: Builder(builder: (c) {
+        _pieceCtx['$id:$start:$end'] = c;
+        return pageText(c, b.span(start, end), b.align);
+      }),
+    );
+  }
+
+  /// The handles, magnifier and toolbar for the chosen words.
+  List<Widget> _bibleSelection(ThemeData theme) {
+    final sel = _psel;
+    if (sel == null) {
+      _toolbarColours = false;
+      return const [];
+    }
+    final out = <Widget>[];
+    final screen = MediaQuery.sizeOf(context);
+    final handleColor = theme.colorScheme.primary;
+    (Offset, double)? a, b;
+    try {
+      a = _caret(sel.p1, sel.s1);
+      b = _caret(sel.p2, sel.e2, atEnd: true);
+    } catch (_) {}
+    Widget handle(bool isStart, (Offset, double) at) {
+      final (pt, h) = at;
+      const knob = 16.0, pad = 14.0;
+      return Positioned(
+        left: pt.dx - knob / 2 - pad,
+        top: (isStart ? pt.dy - knob : pt.dy) - pad,
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onPanUpdate: (d) => _bDragHandle(isStart, d.globalPosition, h),
+          onPanEnd: (_) => setState(() => _magnifierAt = null),
+          child: Padding(
+            padding: const EdgeInsets.all(pad),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (isStart) Container(width: knob, height: knob, decoration: BoxDecoration(color: handleColor, shape: BoxShape.circle)),
+                Container(width: 2.5, height: h, color: handleColor),
+                if (!isStart) Container(width: knob, height: knob, decoration: BoxDecoration(color: handleColor, shape: BoxShape.circle)),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
+    if (a != null) out.add(handle(true, a));
+    if (b != null) out.add(handle(false, b));
+    final mag = _magnifierAt;
+    if (mag != null) {
+      const d = 104.0;
+      out.add(Positioned(
+        left: (mag.dx - d / 2).clamp(4.0, screen.width - d - 4),
+        top: (mag.dy - d - 46).clamp(4.0, screen.height - d - 4),
+        child: const IgnorePointer(
+          child: RawMagnifier(
+            size: Size(d, d),
+            magnificationScale: 1.6,
+            focalPointOffset: Offset(0, d / 2 + 40),
+            decoration: MagnifierDecoration(
+              shape: CircleBorder(side: BorderSide(color: Color(0xFF9E9E9E), width: 1)),
+              shadows: [BoxShadow(color: Color(0x55000000), blurRadius: 10, offset: Offset(0, 3))],
+            ),
+          ),
+        ),
+      ));
+      return out;
+    }
+    final ta = _mode == BibleMode.tamil;
+    String say(String t, String e) => ta ? t : e;
+    const barH = 64.0;
+    final width = math.min(screen.width - 24, 420.0);
+    double top;
+    if (a != null && a.$1.dy - barH - 12 > 40) {
+      top = a.$1.dy - barH - 12;
+    } else if (b != null) {
+      top = math.min(b.$1.dy + b.$2 + 26, screen.height - barH - 24);
+    } else {
+      top = screen.height - barH - 40;
+    }
+    Widget tool(IconData icon, String label, VoidCallback onTap) => InkWell(
+          borderRadius: BorderRadius.circular(10),
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(icon, color: Colors.white, size: 22),
+                const SizedBox(height: 3),
+                Text(label, style: const TextStyle(color: Colors.white, fontSize: 11)),
+              ],
+            ),
+          ),
+        );
+    Widget colour(HighlightColor c) => InkWell(
+          borderRadius: BorderRadius.circular(10),
+          onTap: () => _bApply(MarkStyle.color, c),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(width: 24, height: 24, decoration: BoxDecoration(color: c.dot, shape: BoxShape.circle)),
+                const SizedBox(height: 3),
+                Text(c.label, style: const TextStyle(color: Colors.white, fontSize: 11)),
+              ],
+            ),
+          ),
+        );
+    final items = _toolbarColours
+        ? <Widget>[
+            IconButton(
+              icon: const Icon(Icons.arrow_back, color: Colors.white),
+              onPressed: () => setState(() => _toolbarColours = false),
+            ),
+            for (final c in HighlightColor.offered) colour(c),
+          ]
+        : <Widget>[
+            if (_chosenHasMarks()) tool(Icons.delete_outline, say('நீக்கு', 'Delete'), _bDelete),
+            tool(Icons.circle, say('ஹைலைட்', 'Highlight'), () => setState(() => _toolbarColours = true)),
+            tool(Icons.format_bold, say('தடித்த', 'Bold'), () => _bApply(MarkStyle.bold)),
+            tool(Icons.note_add_outlined, say('குறிப்பு', 'Note'), _bNote),
+            tool(Icons.copy, say('நகல்', 'Copy'), _bCopy),
+            tool(Icons.bookmark_add_outlined, say('புக்மார்க்', 'Bookmark'), _bBookmark),
+            tool(Icons.share_outlined, say('பகிர்', 'Share'), _bShare),
+          ];
+    out.add(Positioned(
+      left: (screen.width - width) / 2,
+      top: top,
+      width: width,
+      child: Material(
+        color: const Color(0xFF222222),
+        elevation: 8,
+        borderRadius: BorderRadius.circular(16),
+        child: SizedBox(
+          height: barH,
+          child: ListView(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.symmetric(horizontal: 6),
+            children: [for (final w in items) Center(child: w)],
+          ),
+        ),
+      ),
+    ));
+    return out;
   }
 
   Widget _buildPages(BuildContext context, AppBar bar, Widget? chapterButtons) {
@@ -441,10 +976,28 @@ class _BibleReaderScreenState extends State<BibleReaderScreen> {
               sideways: true,
               animate: pageMode.value.animate,
               background: theme.scaffoldBackgroundColor,
-              onTap: () => setState(() => _bars = !_bars),
+              onTap: _onPageTap,
               onPage: _onPagesMoved,
+              pieceBuilder: _biblePiece,
+              swipeEnabled: _psel == null,
             ),
           ),
+          // Book, chapter and page at the bottom while reading full screen.
+          if (!_bars && _pageCount > 0)
+            Positioned(
+              left: 0,
+              right: 0,
+              bottom: 12,
+              child: IgnorePointer(
+                child: Text(
+                  '$_bookName $_chapter  ·  ${_pageNo + 1} / $_pageCount',
+                  textAlign: TextAlign.center,
+                  style: theme.textTheme.bodySmall?.copyWith(color: textColor.withValues(alpha: 0.55)),
+                ),
+              ),
+            ),
+          // Tap: the page shrinks into the row of pages (as in the Messages).
+          if (_bars) Positioned.fill(child: _pageView(theme, barH, chapterButtons)),
           AnimatedPositioned(
             duration: const Duration(milliseconds: 200),
             curve: Curves.easeOut,
@@ -454,14 +1007,187 @@ class _BibleReaderScreenState extends State<BibleReaderScreen> {
             height: barH,
             child: bar,
           ),
-          if (_bars && chapterButtons != null)
-            Positioned(
-              left: 0,
-              right: 0,
-              bottom: 0,
-              child: Material(color: theme.scaffoldBackgroundColor, elevation: 6, child: chapterButtons),
-            ),
+          // Chosen words (long press): handles, magnifier and the toolbar above them.
+          ..._bibleSelection(theme),
         ],
+      ),
+    );
+  }
+
+  /// The small "Back to …" card: a picture of that page; tap to go back to it.
+  Widget _backCard(ThemeData theme, PageReaderState st, int page, Size size) {
+    final en = _mode != BibleMode.tamil;
+    const w = 74.0;
+    final h = size.height > 0 ? w * size.height / size.width : 120.0;
+    return GestureDetector(
+      onTap: () {
+        if (page == _flipStart && _flipPage != _flipStart) {
+          // Still choosing: show that page in the row again.
+          _flipView?.animateToPage(page, duration: const Duration(milliseconds: 300), curve: Curves.easeOut);
+        } else {
+          _backPage = null;
+          _closePageView(page: page);
+        }
+      },
+      child: Container(
+        width: w,
+        decoration: BoxDecoration(
+          color: theme.scaffoldBackgroundColor,
+          border: Border.all(color: theme.colorScheme.onSurface, width: 1.5),
+          boxShadow: const [BoxShadow(color: Color(0x44000000), blurRadius: 8)],
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            SizedBox(
+              width: w,
+              height: h * 0.62,
+              child: ClipRect(
+                child: FittedBox(
+                  fit: BoxFit.cover,
+                  alignment: Alignment.topCenter,
+                  child: SizedBox(
+                    width: size.width,
+                    height: size.height,
+                    child: IgnorePointer(child: st.buildPage(page, plain: true)),
+                  ),
+                ),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 2),
+              child: Text(
+                en ? 'Back to ${page + 1}' : 'பக்கம் ${page + 1}-க்கு',
+                textAlign: TextAlign.center,
+                style: theme.textTheme.labelSmall,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// The row of pages (as in the Messages, without the bookmark ribbon): the page
+  /// shrinks and its neighbours show beside it; tap one to read it. Below: the chapter
+  /// buttons and a slider over all the pages of the book.
+  Widget _pageView(ThemeData theme, double barHeight, Widget? chapterButtons) {
+    final st = _reader.currentState;
+    final ctrl = _flipView;
+    if (st == null || ctrl == null || _pageCount == 0) return const SizedBox.shrink();
+    final size = st.pageSize;
+    final en = _mode != BibleMode.tamil;
+    final count = _pageCount;
+    final label = en ? 'Page ${_flipPage + 1} of $count' : 'பக்கம் ${_flipPage + 1} / $count';
+    // Moved away in this view: back to where it opened; else the page read before a jump.
+    final int? back = _flipPage != _flipStart
+        ? _flipStart
+        : (_backPage != null && _backPage != _pageNo && _backPage! < count ? _backPage : null);
+    final dark = theme.brightness == Brightness.dark;
+    final around = Color.lerp(theme.scaffoldBackgroundColor, dark ? Colors.white : Colors.black, 0.10)!;
+    return GestureDetector(
+      // Tap beside the pages: back to the page that was open.
+      onTap: _closePageView,
+      child: Container(
+        color: around,
+        child: Column(
+          children: [
+            SizedBox(height: barHeight),
+            Expanded(
+              child: Stack(
+                children: [
+                  // Opening: the page shrinks from full size into the row of pages.
+                  Positioned.fill(
+                    child: TweenAnimationBuilder<double>(
+                      tween: Tween(begin: 0, end: 1),
+                      duration: const Duration(milliseconds: 260),
+                      curve: Curves.easeOutCubic,
+                      builder: (context, t, child) => Transform.scale(scale: 1.45 - 0.45 * t, child: child),
+                      child: PageView.builder(
+                        controller: ctrl,
+                        itemCount: count,
+                        onPageChanged: (i) => setState(() => _flipPage = i),
+                        itemBuilder: (_, i) => Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 14),
+                          child: Center(
+                            child: AspectRatio(
+                              aspectRatio: size.height > 0 ? size.width / size.height : 0.5,
+                              child: GestureDetector(
+                                onTap: () => _closePageView(page: i), // open this page
+                                child: DecoratedBox(
+                                  decoration: BoxDecoration(
+                                    color: theme.scaffoldBackgroundColor,
+                                    borderRadius: BorderRadius.circular(6),
+                                    border: i == _pageNo
+                                        ? Border.all(color: theme.colorScheme.primary, width: 2)
+                                        : null,
+                                    boxShadow: const [BoxShadow(color: Color(0x33000000), blurRadius: 10)],
+                                  ),
+                                  child: ClipRRect(
+                                    borderRadius: BorderRadius.circular(6),
+                                    child: FittedBox(
+                                      fit: BoxFit.contain,
+                                      child: SizedBox(
+                                        width: size.width,
+                                        height: size.height,
+                                        child: IgnorePointer(child: st.buildPage(i, plain: true)),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                  // "Back to …": the page you came from.
+                  if (back != null)
+                    Positioned(left: 12, bottom: 10, child: _backCard(theme, st, back, size)),
+                ],
+              ),
+            ),
+            Material(
+              color: theme.scaffoldBackgroundColor,
+              elevation: 6,
+              child: SafeArea(
+                top: false,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (chapterButtons != null) MediaQuery.removePadding(
+                      context: context,
+                      removeBottom: true,
+                      child: chapterButtons,
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 0, 8, 6),
+                      child: Row(
+                        children: [
+                          Text(label, style: theme.textTheme.bodySmall),
+                          Expanded(
+                            child: count < 2
+                                ? const SizedBox(height: 48)
+                                : Slider(
+                                    value: _flipPage.toDouble().clamp(0, count - 1),
+                                    min: 0,
+                                    max: (count - 1).toDouble(),
+                                    onChanged: (v) {
+                                      setState(() => _flipPage = v.round());
+                                      ctrl.jumpToPage(v.round());
+                                    },
+                                  ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -480,6 +1206,7 @@ class _BibleReaderScreenState extends State<BibleReaderScreen> {
           ),
         ),
         actions: [
+          const GoToMessagesButton(),
           // அ (Tamil) / T (English): font, size, page colour, layout — shows at once.
           IconButton(
             tooltip: _mode == BibleMode.tamil ? 'எழுத்து' : 'Text',
@@ -487,7 +1214,6 @@ class _BibleReaderScreenState extends State<BibleReaderScreen> {
                 style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w600)),
             onPressed: () => showReadingPanel(context, lang: _mode == BibleMode.tamil ? 'ta' : 'en'),
           ),
-          const GoToMessagesButton(),
           MoreMenu(
             bible: true, // Tamil tab → Tamil menu; English or Both → English
             onPdf: _savePdf,
@@ -545,6 +1271,7 @@ class _BibleReaderScreenState extends State<BibleReaderScreen> {
     final textColor = ts.value.textColor(context, theme.colorScheme.onSurface);
     final numberColor = theme.colorScheme.primary;
     final total = widget.book.chapterCount;
+    WidgetsBinding.instance.addPostFrameCallback((_) => _syncSystemBars());
     if (_inPages && _ready) return _buildPages(context, _bar(total), _chapterButtons(theme, total));
 
     return Scaffold(
@@ -914,33 +1641,30 @@ class _ChapterPageState extends State<_ChapterPage> {
       return (!showTa, 0); // the verse number
     }
 
-    Offset? downLocal, downGlobal;
     return Padding(
       key: onlyEnglish == null
           ? _verseKeys.putIfAbsent(v, () => GlobalKey())
           : _paneKeys[onlyEnglish]!.putIfAbsent(v, () => GlobalKey()),
       padding: EdgeInsets.only(bottom: both ? 18 : 12),
-      // Tap = choose the line (tap more lines to stretch). Long press / double tap = send to MyNotes.
+      // Long press = choose the line (the highlight / bold bar appears); with lines chosen,
+      // long press more lines to stretch the choice. A tap lets go of the chosen lines.
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTapUp: (d) {
+          if (_sel != null) setState(() => _sel = null);
+        },
+        onLongPressStart: (d) {
           final (en, off) = at(d.localPosition);
+          HapticFeedback.selectionClick();
           _onTap(en, v, off);
         },
-        onDoubleTapDown: (d) {
-          downLocal = d.localPosition;
-          downGlobal = d.globalPosition;
-        },
-        onDoubleTap: () {
-          if (downLocal != null) _offerNotes(v, at(downLocal!), downGlobal!);
-        },
-        onLongPressStart: (d) => _offerNotes(v, at(d.localPosition), d.globalPosition),
-        child: Text.rich(
-          key: key,
-          TextSpan(
+        // Highlights look drawn with a marker pen.
+        child: MarkerText(
+          span: TextSpan(
             style: TextStyle(fontSize: widget.fontSize, height: 1.6, color: widget.textColor),
             children: children,
           ),
+          builder: (s) => Text.rich(key: key, s),
         ),
       ),
     );

@@ -111,19 +111,28 @@ class _ReadingPanel extends StatelessWidget {
         _label(context, _say('எழுத்து அளவு', 'Size')),
         Row(
           children: [
-            const Text('A', style: TextStyle(fontSize: 14)),
+            // Tap the small A for smaller text, the big A for bigger text.
+            IconButton(
+              tooltip: _say('சிறிய எழுத்து', 'Smaller text'),
+              onPressed: t.size > TextSettingsController.minSize ? () => text.setSize(t.size - 1) : null,
+              icon: const Text('A', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
+            ),
             Expanded(
               child: Slider(
                 min: TextSettingsController.minSize,
                 max: TextSettingsController.maxSize,
-                divisions: 13,
+                divisions: 12,
                 value: t.size,
                 label: t.size.round().toString(),
                 onChanged: (v) => text.setSize(v, save: false),
                 onChangeEnd: (v) => text.setSize(v),
               ),
             ),
-            const Text('A', style: TextStyle(fontSize: 26)),
+            IconButton(
+              tooltip: _say('பெரிய எழுத்து', 'Bigger text'),
+              onPressed: t.size < TextSettingsController.maxSize ? () => text.setSize(t.size + 1) : null,
+              icon: const Text('A', style: TextStyle(fontSize: 26, fontWeight: FontWeight.w600)),
+            ),
           ],
         ),
         _label(context, _say('எழுத்து நிறம்', 'Text colour')),

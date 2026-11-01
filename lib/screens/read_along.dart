@@ -40,7 +40,8 @@ class ReadAlong extends ChangeNotifier {
     return a != null && b != null && a.kind == b.kind && a.key.toUpperCase() == b.key.toUpperCase();
   }
 
-  bool get on => _on && canLink;
+  /// Always off: removed on request (paragraph numbers don't match exactly).
+  bool get on => false;
 
   void setOn(bool value) {
     _on = value;

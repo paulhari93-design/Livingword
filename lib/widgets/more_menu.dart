@@ -9,7 +9,6 @@ import '../screens/notes_screen.dart';
 import '../screens/feedback_screen.dart';
 import '../screens/history_screen.dart';
 import '../screens/marks_screen.dart';
-import '../screens/read_along.dart';
 import '../screens/split_app_screen.dart';
 import '../theme/reading_theme.dart';
 import '../theme/text_settings.dart';
@@ -23,7 +22,7 @@ import '../data/profile.dart';
 /// when English is shown. Bible: Tamil tab → Tamil, English or Both → English.
 /// English-only profile: English.
 /// - Main menu ([homeOnly]): Notifications only.
-/// - Split view: Read along (when both halves match), Text, Theme, Close split view.
+/// - Split view: Text, Theme, Close split view.
 /// - Elsewhere: Notifications, MyNotes, Save as PDF, Open in split view,
 ///   Advanced settings, and Feedback (always last).
 class MoreMenu extends StatelessWidget {
@@ -106,10 +105,6 @@ class MoreMenu extends StatelessWidget {
             showTextSettings(context);
           case 'theme':
             showThemePicker(context);
-          case 'read_along':
-            ReadAlong.instance.setOn(true);
-          case 'not_read_along':
-            ReadAlong.instance.setOn(false);
           case 'split':
             final top = splitTop;
             if (top != null) openAppSplit(context, top: top);
@@ -123,22 +118,10 @@ class MoreMenu extends StatelessWidget {
       },
       itemBuilder: (_) {
         if (split) {
-          // This half's own Text and Theme, read along, and closing the split.
+          // This half's own Text and Theme, and closing the split.
           final list = <PopupMenuEntry<String>>[];
-          // Read along: only when both halves show the same message (Tamil / English) or Bible book.
-          if (ReadAlong.instance.canLink) {
-            list.add(CheckedPopupMenuItem<String>(
-              value: 'read_along',
-              checked: ReadAlong.instance.on,
-              child: Text(say('சேர்ந்து வாசி / Read along')),
-            ));
-            list.add(CheckedPopupMenuItem<String>(
-              value: 'not_read_along',
-              checked: !ReadAlong.instance.on,
-              child: Text(say('தனியாக வாசி / Not read along')),
-            ));
-            list.add(const PopupMenuDivider());
-          }
+          // (Read along was removed on request: the Tamil and English paragraph numbers
+          // don't always match, so the halves now scroll on their own.)
           list.add(item('text', const Icon(Icons.text_fields), 'எழுத்து / Text'));
           list.add(item('theme', const Icon(Icons.palette_outlined), 'தீம் / Theme'));
           list.add(item('close_split', const Icon(Icons.close_fullscreen), 'பிரிப்பை மூடு / Close split view'));

@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 
 import '../data/cloud.dart';
@@ -107,21 +109,28 @@ class _MainMenuScreenState extends State<MainMenuScreen> {
         actions: const [MoreMenu()],
       ),
       body: SafeArea(
-        child: ListView(
-          padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
+        // The picture fills the space left above the two cards, so the picture, the Bible
+        // and the Messages all show without scrolling. (Scrolls only on very small screens.)
+        child: LayoutBuilder(builder: (context, screen) => SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+          child: SizedBox(
+          height: math.max(screen.maxHeight - 28, 560),
+          child: Column(
           children: [
-            // The picture at the top, then the Bible and the Messages below it.
-            ClipRRect(
-              borderRadius: BorderRadius.circular(20),
-              child: Image.asset(
-                'assets/home_jesus.jpg',
-                height: MediaQuery.sizeOf(context).height * 0.38,
-                width: double.infinity,
-                fit: BoxFit.cover,
-                alignment: const Alignment(0, -0.45), // keep the face in view
-              ),
+            // The whole picture (nothing cut off), with rounded corners.
+            Expanded(
+              child: LayoutBuilder(builder: (context, box) {
+                const aspect = 960 / 1184; // width / height of the picture
+                final h = math.min(box.maxHeight, box.maxWidth / aspect);
+                return Center(
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(20),
+                    child: Image.asset('assets/home_jesus.jpg', height: h, width: h * aspect, fit: BoxFit.cover),
+                  ),
+                );
+              }),
             ),
-            const SizedBox(height: 16),
+            const SizedBox(height: 14),
             _MenuCard(
               leading: Icon(Icons.menu_book_rounded, size: 48, color: colors.text),
               title: appProfile.englishOnly ? 'THE HOLY BIBLE' : 'பரிசுத்த வேதாகமம்',
@@ -130,7 +139,7 @@ class _MainMenuScreenState extends State<MainMenuScreen> {
               textColor: colors.text,
               onTap: _openBible,
             ),
-            const SizedBox(height: 16),
+            const SizedBox(height: 14),
             _MenuCard(
               leading: ClipRRect(
                 borderRadius: BorderRadius.circular(10),
@@ -145,21 +154,34 @@ class _MainMenuScreenState extends State<MainMenuScreen> {
               onTap: _openMessages,
             ),
           ],
-        ),
+          ),
+          ),
+        )),
       ),
     );
   }
 }
 
-/// Colours of the Bible / Messages cards for each theme, chosen to stand out from
-/// the background: a deep red card on light themes, a warm cream card on dark ones.
-({Color card, Color text}) _cardColors(ReadingTheme t) => switch (t) {
-      ReadingTheme.light => (card: const Color(0xFF7A2E2A), text: Colors.white), // robe red on cream
-      ReadingTheme.sepia => (card: const Color(0xFF5E2620), text: Colors.white), // darker red on sepia
-      ReadingTheme.green => (card: const Color(0xFF7A2E2A), text: Colors.white), // red against green
-      ReadingTheme.dark => (card: const Color(0xFFEAD9B8), text: const Color(0xFF3A1E18)), // cream on black
-      ReadingTheme.navy => (card: const Color(0xFFF0CF8E), text: const Color(0xFF2A1A10)), // amber on night blue
-    };
+/// The Bible / Messages cards are the colour of Christ's robe in the picture, like
+/// velvet: a soft sheen at the top left, deepening into shadow at the bottom right.
+/// (Taken from the robe itself: highlight #AC3411, middle #7C210C, shadow #300E0C.)
+/// The same on every theme; the deep red stands out on light and dark pages alike.
+({Color card, Color text}) _cardColors(ReadingTheme t) => (card: const Color(0xFF7C210C), text: Colors.white);
+
+const _velvet = LinearGradient(
+  begin: Alignment(-1, -1),
+  end: Alignment(1, 1.2),
+  colors: [Color(0xFFA8361A), Color(0xFF8A2A14), Color(0xFF6E1F0E), Color(0xFF3E120C)],
+  stops: [0, 0.3, 0.65, 1],
+);
+
+/// The soft shine of velvet across the top of the card.
+const _sheen = LinearGradient(
+  begin: Alignment.topCenter,
+  end: Alignment.bottomCenter,
+  colors: [Color(0x26FFFFFF), Color(0x00FFFFFF), Color(0x00000000), Color(0x22000000)],
+  stops: [0, 0.35, 0.7, 1],
+);
 
 class _MenuCard extends StatelessWidget {
   const _MenuCard({
@@ -183,15 +205,21 @@ class _MenuCard extends StatelessWidget {
     return Material(
       color: color,
       borderRadius: BorderRadius.circular(20),
-      elevation: 3,
-      child: InkWell(
+      elevation: 4,
+      shadowColor: const Color(0xFF3E120C),
+      clipBehavior: Clip.antiAlias,
+      child: Ink(
+        decoration: const BoxDecoration(gradient: _velvet),
+        child: Ink(
+        decoration: const BoxDecoration(gradient: _sheen),
+        child: InkWell(
         borderRadius: BorderRadius.circular(20),
         onTap: onTap,
         // Same height for both cards, however long the title is.
         child: ConstrainedBox(
-          constraints: const BoxConstraints(minHeight: 140),
+          constraints: const BoxConstraints(minHeight: 124),
           child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 20),
+          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
           child: Row(
             children: [
               leading,
@@ -212,6 +240,8 @@ class _MenuCard extends StatelessWidget {
             ],
           ),
           ),
+        ),
+        ),
         ),
       ),
     );

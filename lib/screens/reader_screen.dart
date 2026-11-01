@@ -27,6 +27,7 @@ import '../widgets/marking.dart';
 import '../models/message.dart';
 import '../theme/reading_theme.dart';
 import '../theme/text_settings.dart';
+import '../widgets/marker_text.dart';
 import 'message_lang_switch.dart';
 import 'notes_screen.dart';
 import 'search_screen.dart';
@@ -62,8 +63,8 @@ class ReaderScreen extends StatefulWidget {
 }
 
 class _ReaderScreenState extends State<ReaderScreen> with SingleTickerProviderStateMixin {
-  static const double _minFont = 14;
-  static const double _maxFont = 40;
+  static const double _minFont = TextSettingsController.minSize;
+  static const double _maxFont = TextSettingsController.maxSize;
   static const Color _searchColor = Color(0xFFFFB74D); // orange for search matches
 
   final _store = ReaderStore();
@@ -1151,13 +1152,13 @@ class _ReaderScreenState extends State<ReaderScreen> with SingleTickerProviderSt
           onLongPressStart: (d) => _selectStart(d.globalPosition),
           onLongPressMoveUpdate: (d) => _selectMove(d.globalPosition),
           onLongPressEnd: (d) => _selectEnd(),
-          child: Text.rich(
-            key: key,
-            TextSpan(
+          // Highlights look drawn with a marker pen.
+          child: MarkerText(
+            span: TextSpan(
               style: ts.value.style(context, widget.message.lang, textColor, fontSize: _fontSize),
               children: _spansFor(index, text),
             ),
-            textAlign: ts.value.align,
+            builder: (s) => Text.rich(key: key, s, textAlign: ts.value.align),
           ),
         );
       }),
@@ -1368,7 +1369,7 @@ class _ReaderScreenState extends State<ReaderScreen> with SingleTickerProviderSt
         .where((h) => h.style == MarkStyle.bold)
         .map((h) => Object.hash(h.paragraph, h.start, h.end)));
     final key = '${m.storageId}|$_fontSize|${textColor.toARGB32()}|${ts.value.family(m.lang)}|'
-        '${ts.value.lineHeight}|${ts.value.justify}|$boldMarks';
+        '${ts.value.lineHeight}|${ts.value.justify}|${ts.value.color}|$boldMarks';
     if (key == _blocksKey && _blocks != null) return _blocks!;
     final body = ts.value.style(context, m.lang, textColor, fontSize: _fontSize);
     final blocks = <PageBlock>[];

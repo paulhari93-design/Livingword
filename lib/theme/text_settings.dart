@@ -139,12 +139,12 @@ class TextSettingsController extends ValueNotifier<TextSettings> {
   static TextSettingsController of(BuildContext context) =>
       context.dependOnInheritedWidgetOfExactType<TextSettingsScope>()?.notifier ?? textSettings;
 
-  static const double minSize = 14, maxSize = 40;
+  static const double minSize = 12, maxSize = 24;
 
   Future<void> load() async {
     final p = Prefs.instance;
     value = TextSettings(
-      size: (await p.getDouble('${prefix}font_size')) ?? 20,
+      size: ((await p.getDouble('${prefix}font_size')) ?? 20).clamp(minSize, maxSize).toDouble(),
       tamilFont: (await p.getString('${prefix}font_ta')) ?? 'system',
       englishFont: (await p.getString('${prefix}font_en')) ?? 'system',
       color: (await p.getString('${prefix}font_color')) ?? 'theme',
@@ -293,14 +293,14 @@ class _TextSheet extends StatelessWidget {
                   children: [
                     IconButton.outlined(
                       tooltip: 'Smaller text',
-                      onPressed: () => textSettings.setSize(t.size - 2),
+                      onPressed: () => textSettings.setSize(t.size - 1),
                       icon: const Text('A−', style: TextStyle(fontSize: 16)),
                     ),
                     Expanded(
                       child: Slider(
                         min: TextSettingsController.minSize,
                         max: TextSettingsController.maxSize,
-                        divisions: 13,
+                        divisions: 12,
                         value: t.size,
                         label: t.size.round().toString(),
                         onChanged: (v) => textSettings.setSize(v, save: false),
@@ -309,7 +309,7 @@ class _TextSheet extends StatelessWidget {
                     ),
                     IconButton.outlined(
                       tooltip: 'Bigger text',
-                      onPressed: () => textSettings.setSize(t.size + 2),
+                      onPressed: () => textSettings.setSize(t.size + 1),
                       icon: const Text('A+', style: TextStyle(fontSize: 20)),
                     ),
                   ],
