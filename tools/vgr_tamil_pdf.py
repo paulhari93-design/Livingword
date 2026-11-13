@@ -197,13 +197,17 @@ def _lines(page, maps):
     chars = [chr(pdfium_c.FPDFText_GetUnicode(tp.raw, i)) for i in range(n)]
     out = []
     start = 0
-    for end in [i for i, ch in enumerate(chars) if ch in "\r\n"] + [n]:
+    # Line ends. (A "\r" in the paragraph-number font is the digit 0, not a line end:
+    # "10", "20" … were cut in two and their paragraphs lost.)
+    breaks = [i for i, ch in enumerate(chars)
+              if ch == "\n" or (ch == "\r" and "Excelsior" not in _font_name(tp, i))]
+    for end in breaks + [n]:
         pieces = []
         first = None
         idxs = []
         for idx in range(start, end):
             ch = chars[idx]
-            if ch in "\r\n" or PUA_RE.match(ch):
+            if ch == "\n" or (ch == "\r" and "Excelsior" not in _font_name(tp, idx)) or PUA_RE.match(ch):
                 continue
             if ch in "\ufffe\u00ad\u0002":
                 pieces.append("-")
@@ -279,9 +283,15 @@ def parse_vgr_tamil_pdf(path):
     # Drop the information page and the copyright notice at the end.
     end = len(pages)
     for k in range(len(pages) - 1, max(-1, len(pages) - 4), -1):
-        joined = " ".join(t for t, _x, _y in pages[k])
+        # (Some PDFs put character 3 instead of spaces on these pages.)
+        joined = " ".join(t for t, _x, _y in pages[k]).replace("\x03", " ")
+        tamil = sum(1 for ch in joined if "\u0b80" <= ch <= "\u0bff")
+        letters = sum(1 for ch in joined if ch.isalpha())
         if ("ALL RIGHTS RESERVED" in joined.upper() or "Copyright Notice" in joined
-                or "பதிப்புரிமை அறிவிப்பு" in joined):
+                or "பதிப்புரிமை அறிவிப்பு" in joined
+                or f"TAM{code}" in joined.replace(" ", "")  # the information page
+                # The information page in a font that can't be read (no Tamil in it).
+                or (letters > 40 and tamil < letters * 0.3)):
             end = k
     pages = pages[:end]
 
@@ -347,10 +357,20 @@ def parse_vgr_tamil_pdf(path):
             spaced = prev_y is not None and (prev_y - y) > line_gap * 1.42 and indent > 6
             prev_y = y
             num = re.match(r"^(\d+)\s+(.*)$", text)
-            if num and int(num.group(1)) == expected and indent < 6:
+            if num and indent < 6 and not expected <= int(num.group(1)) <= expected + 2:
+                # "10" split over two lines in some PDFs: "… எண்ணுகிறேன். 1" / "0 இப்பொழுது …"
+                tail = re.search(r"\s(\d{1,2})$", current)
+                if tail and expected <= int(tail.group(1) + num.group(1)) <= expected + 2:
+                    current = current[:tail.start()]
+                    text = tail.group(1) + text
+                    num = re.match(r"^(\d+)\s+(.*)$", text)
+            # The next number (or one or two later: now and then a number is missing in
+            # the PDF, and the rest must not be lost into one long paragraph).
+            if num and expected <= int(num.group(1)) <= expected + 2 and indent < 6:
                 flush()
-                current = f"{expected}  {num.group(2)}"
-                expected += 1
+                n = int(num.group(1))
+                current = f"{n}  {num.group(2)}"
+                expected = n + 1
             elif spaced or (indent > prev_indent + 4 and not (pno == 0 and li < 4 and not paragraphs)) \
                     or not current:
                 flush()

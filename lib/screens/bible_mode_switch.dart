@@ -5,17 +5,20 @@ import '../l10n.dart';
 
 /// [ தமிழ் | English | Both ] switch used on the book list and in the reader.
 class BibleModeSwitch extends StatelessWidget {
-  const BibleModeSwitch({super.key});
+  const BibleModeSwitch({super.key, this.leading});
+
+  /// Shown in front of the switch (the reader's ☰ for the books).
+  final Widget? leading;
 
   @override
   Widget build(BuildContext context) {
     return ValueListenableBuilder<BibleMode>(
       valueListenable: bibleMode,
       builder: (_, mode, __) => Padding(
-        padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
-        child: SizedBox(
-          width: double.infinity,
-          child: SegmentedButton<BibleMode>(
+        padding: EdgeInsets.fromLTRB(leading == null ? 12 : 4, 0, 12, 8),
+        child: Row(children: [
+          if (leading != null) leading!,
+          Expanded(child: SegmentedButton<BibleMode>(
             showSelectedIcon: false,
             segments: [
               const ButtonSegment(value: BibleMode.tamil, label: Text('தமிழ்')),
@@ -28,8 +31,8 @@ class BibleModeSwitch extends StatelessWidget {
             ],
             selected: {mode},
             onSelectionChanged: (s) => bibleMode.set(s.first),
-          ),
-        ),
+          )),
+        ]),
       ),
     );
   }

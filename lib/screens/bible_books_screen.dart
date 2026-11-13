@@ -4,6 +4,7 @@ import '../data/bible.dart';
 import '../data/bible_progress.dart';
 import '../theme/reading_theme.dart';
 import 'bible_mode_switch.dart';
+import 'bible_search_screen.dart';
 import 'bible_reader_screen.dart';
 import 'section_switch.dart';
 import '../data/profile.dart';
@@ -122,7 +123,17 @@ class _BibleBooksScreenState extends State<BibleBooksScreen> {
           child: Scaffold(
             appBar: AppBar(
               title: Text(english ? 'Holy Bible' : 'பரிசுத்த வேதாகமம்'),
-              actions: const [GoToMessagesButton(), MoreMenu(bible: true)],
+              actions: [
+                // Instant word / verse search in the Bible.
+                IconButton(
+                  icon: const Icon(Icons.manage_search),
+                  tooltip: english ? 'Search the Bible' : 'வேதாகமத் தேடல்',
+                  onPressed: () => Navigator.of(context)
+                      .push(MaterialPageRoute(builder: (_) => const BibleSearchScreen())),
+                ),
+                const GoToMessagesButton(),
+                const MoreMenu(bible: true),
+              ],
               bottom: PreferredSize(
                 preferredSize: Size.fromHeight(appProfile.englishOnly ? 48 : 104),
                 child: Column(

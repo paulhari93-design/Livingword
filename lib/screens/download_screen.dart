@@ -4,6 +4,7 @@ import '../data/cloud.dart';
 import '../data/library.dart';
 import '../data/profile.dart';
 import '../data/local_files.dart';
+import '../widgets/progress_picture.dart';
 import 'main_menu_screen.dart';
 import '../l10n.dart';
 
@@ -33,6 +34,7 @@ class _DownloadScreenState extends State<DownloadScreen> {
   bool _busy = false;
   String _status = '';
   double? _progress;
+  String _phase = ''; // 'm' messages, 'b' Bible: the picture starts again for each
   String? _error;
 
   Future<void> _download() async {
@@ -41,20 +43,10 @@ class _DownloadScreenState extends State<DownloadScreen> {
       _error = null;
     });
     try {
-      if (_messages) {
-        setState(() => _status = tr('செய்திகள் பதிவிறக்கம்… / Downloading messages…'));
-        await Cloud.instance.syncMessages(
-          onProgress: (d, t) => setState(() => _progress = t == 0 ? null : d / t),
-        );
-        Library.instance.reload();
-        if (!await LocalFiles.instance.hasMessageFiles) {
-          throw StateError('No messages were received');
-        }
-        await LocalFiles.instance.setMessagesDownloaded(true);
-      }
       if (_bible) {
         setState(() {
           _status = tr('வேதாகமம் பதிவிறக்கம்… / Downloading Bible…');
+          _phase = 'b';
           _progress = null;
         });
         await Cloud.instance.downloadBible(
@@ -64,6 +56,21 @@ class _DownloadScreenState extends State<DownloadScreen> {
           throw StateError('The Bible was not received');
         }
       }
+      if (_messages) {
+        setState(() {
+          _status = tr('செய்திகள் பதிவிறக்கம்… / Downloading messages…');
+          _phase = 'm';
+          _progress = null;
+        });
+        await Cloud.instance.syncMessages(
+          onProgress: (d, t) => setState(() => _progress = t == 0 ? null : d / t),
+        );
+        Library.instance.reload();
+        if (!await LocalFiles.instance.hasMessageFiles) {
+          throw StateError('No messages were received');
+        }
+        await LocalFiles.instance.setMessagesDownloaded(true);
+      }
       await LocalFiles.instance.markSetupDone();
       if (!mounted) return;
       _finish(true);
@@ -71,9 +78,17 @@ class _DownloadScreenState extends State<DownloadScreen> {
       setState(() {
         _busy = false;
         _error = tr('பதிவிறக்கம் தோல்வி. இணைய இணைப்பைச் சரிபார்த்து மீண்டும் முயலவும்.\n'
-            'Download failed. Check your internet connection and try again.\n($e)');
+            'வந்தவை சேமிக்கப்பட்டுள்ளன: மீண்டும் பதிவிறக்கினால் அங்கிருந்து தொடரும்.\n'
+            'Download failed. Check your internet connection and try again.\n'
+            'What has arrived is kept: pressing Download again goes on from there.\n(${_short(e)})');
       });
     }
+  }
+
+  /// The error in a few words (without long web addresses).
+  static String _short(Object e) {
+    final t = e.toString().replaceAll(RegExp(r',?\s*uri\s*=\s*\S+'), '').replaceAll(RegExp(r'https?://\S+'), '');
+    return t.length > 120 ? '${t.substring(0, 120)}…' : t;
   }
 
   Future<void> _later() async {
@@ -103,20 +118,11 @@ class _DownloadScreenState extends State<DownloadScreen> {
         child: ListView(
           padding: const EdgeInsets.all(20),
           children: [
-            Tr(
-              'வாசிக்க, கீழே உள்ளவற்றை உங்கள் கைபேசியில் பதிவிறக்கவும். '
-              'பின்பு இணையம் இல்லாமலும் வாசிக்கலாம்.\n\n'
-              'Download to your phone to read. After that, no internet is needed.',
-              style: theme.textTheme.bodyLarge?.copyWith(height: 1.5),
-            ),
+            appProfile.englishOnly
+                ? Text('Bible and Messages download', style: theme.textTheme.bodyLarge)
+                : Tr('வேதாகமம் மற்றும் செய்திகள் பதிவிறக்கம் / Bible and Messages download',
+                    style: theme.textTheme.bodyLarge?.copyWith(height: 1.5)),
             const SizedBox(height: 20),
-            if (widget.offerMessages)
-              CheckboxListTile(
-                value: _messages,
-                onChanged: _busy ? null : (v) => setState(() => _messages = v ?? false),
-                title: const Tr('செய்திகள் / Messages'),
-                subtitle: const Tr('புதிய செய்திகள் தானாகவே வரும் / New messages arrive automatically'),
-              ),
             if (widget.offerBible)
               CheckboxListTile(
                 value: _bible,
@@ -124,11 +130,24 @@ class _DownloadScreenState extends State<DownloadScreen> {
                 title: const Tr('பரிசுத்த வேதாகமம் / Holy Bible'),
                 subtitle: Text(appProfile.englishOnly ? 'English (KJV) · ~5 MB' : 'தமிழ் + English (KJV) · ~17 MB'),
               ),
+            if (widget.offerMessages)
+              CheckboxListTile(
+                value: _messages,
+                onChanged: _busy ? null : (v) => setState(() => _messages = v ?? false),
+                title: const Tr('செய்திகள் / Messages'),
+              ),
             const SizedBox(height: 24),
             if (_busy) ...[
-              Text(_status, style: theme.textTheme.bodyMedium),
-              const SizedBox(height: 8),
-              LinearProgressIndicator(value: _progress),
+              Text(_status, style: theme.textTheme.bodyMedium, textAlign: TextAlign.center),
+              const SizedBox(height: 12),
+              // The progress: Hofmann's picture of the Lord, first drawn in pencil, then
+              // coming in its colours from the bottom to the top as the download goes on.
+              Center(
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * 0.45),
+                  child: ProgressPicture(key: ValueKey(_phase), progress: _progress ?? 0),
+                ),
+              ),
               const SizedBox(height: 24),
             ],
             if (_error != null) ...[

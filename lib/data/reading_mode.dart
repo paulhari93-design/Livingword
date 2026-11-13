@@ -5,7 +5,7 @@ import 'prefs.dart';
 /// ⋮ → Advanced settings → Page mode.
 @immutable
 class PageModeSettings {
-  const PageModeSettings({this.on = true, this.sideways = true, this.animate = true});
+  const PageModeSettings({this.on = false, this.sideways = true, this.animate = true});
 
   /// Messages are shown as pages (like Kindle) instead of scrolling.
   final bool on;
@@ -37,8 +37,14 @@ class PageModeController extends ValueNotifier<PageModeSettings> {
 
   Future<void> _load() async {
     try {
+      // Scrolling is the default; pages only when the reader turns them on (⋮). Once, for
+      // everyone: back to scrolling (pages used to be the default).
+      if (await Prefs.instance.getBool('page_mode_scroll_default') != true) {
+        await Prefs.instance.set('page_mode', false);
+        await Prefs.instance.set('page_mode_scroll_default', true);
+      }
       value = PageModeSettings(
-        on: await Prefs.instance.getBool('page_mode') ?? true, // pages are the default
+        on: await Prefs.instance.getBool('page_mode') ?? false,
         sideways: true, // (pages always turn left / right)
         animate: await Prefs.instance.getBool('page_mode_animate') ?? true, // the page curl is on by default
       );

@@ -65,9 +65,13 @@ class AdvancedSettingsScreen extends StatelessWidget {
           ValueListenableBuilder<AppProfile?>(
             valueListenable: appProfile,
             builder: (context, p, _) => ListTile(
-              leading: const Icon(Icons.person_outline),
-              title: const Tr('சுயவிவரம் / Profile'),
-              subtitle: Text(p == AppProfile.englishOnly ? 'English only' : 'English + Tamil'),
+              leading: const Icon(Icons.language),
+              title: const Tr('மொழி / Language'),
+              subtitle: Text(p == AppProfile.englishOnly
+                  ? 'English'
+                  : p == AppProfile.tamilOnly
+                      ? 'தமிழ்'
+                      : 'தமிழ் + English'),
               trailing: const Icon(Icons.chevron_right),
               onTap: () => Navigator.of(context).push(MaterialPageRoute(
                 builder: (_) => ProfileScreen(

@@ -18,8 +18,12 @@ class Push {
   /// taps one. The main menu listens to this and checks for new messages.
   static final ValueNotifier<int> pings = ValueNotifier<int>(0);
 
+  /// Notifications are only on phones (not in the Windows app).
+  static bool get _supported =>
+      !kIsWeb && (defaultTargetPlatform == TargetPlatform.android || defaultTargetPlatform == TargetPlatform.iOS);
+
   static Future<void> init() async {
-    if (Firebase.apps.isEmpty) return;
+    if (Firebase.apps.isEmpty || !_supported) return;
     try {
       final fm = FirebaseMessaging.instance;
       await fm.requestPermission(); // Android 13+ asks "Allow notifications?"
@@ -33,7 +37,7 @@ class Push {
 
   /// Subscribes to the right notifications for the chosen profile.
   static Future<void> updateTopics() async {
-    if (Firebase.apps.isEmpty) return;
+    if (Firebase.apps.isEmpty || !_supported) return;
     try {
       final fm = FirebaseMessaging.instance;
       if (appProfile.englishOnly) {

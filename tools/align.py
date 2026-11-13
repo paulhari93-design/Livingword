@@ -95,3 +95,51 @@ def align(ta, en):
             result[k] = min(pj, m - 1)
         i, j = pi, pj
     return result
+
+
+_NUM = re.compile(r"^(\d{1,4})[.\s]")
+
+
+def align_numbers(ta, en):
+    """Your own translations and VGR's Tamil keep exactly the English paragraph numbers:
+    Tamil paragraph N goes with English paragraph N. A block without a number (part of
+    the paragraph above) goes with the English block in the same place under that number.
+    Returns None when the numbers don't fit (then align() is used instead)."""
+    en_at = {}  # number -> index of that English paragraph
+    for j, p in enumerate(en):
+        m = _NUM.match(p)
+        if m:
+            en_at.setdefault(int(m.group(1)), j)
+    if not en_at:
+        return None
+    first_en = min(en_at.values())
+    out = []
+    base, offset = 0, 0  # English paragraph of the current number, blocks after it
+    last_num = 0
+    found = numbered = 0
+    for p in ta:
+        m = _NUM.match(p)
+        n = int(m.group(1)) if m else None
+        # Only the next numbers in order count ("1 கொரிந்தியர்" in the text is not 1).
+        if n is not None and last_num < n <= last_num + 5:
+            numbered += 1
+            last_num = n
+            if n in en_at:
+                found += 1
+                base, offset = en_at[n], 0
+                out.append(base)
+                continue
+        if not out:
+            out.append(0 if first_en == 0 else first_en - 1 if first_en > 0 else 0)
+            base, offset = out[-1], 0
+            continue
+        offset += 1
+        j = base + offset
+        # Still a block of the same English paragraph (no number of its own)?
+        if j < len(en) and not _NUM.match(en[j]):
+            out.append(j)
+        else:
+            out.append(out[-1])
+    if numbered < 5 or found < numbered * 0.9:
+        return None
+    return out

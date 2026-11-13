@@ -108,3 +108,117 @@ Future<void> showScripture(BuildContext context, ScriptureRef ref, {required Str
     },
   );
 }
+
+/// 🔗 beside a message paragraph: the Bible verses that paragraph quotes (by its
+/// references, and English quotes found without one), with their text. [verses]:
+/// book × 1000000 + chapter × 1000 + verse, in Bible order. Tap one for both languages
+/// and "Open in the Bible".
+Future<void> showParagraphVerses(BuildContext context, List<int> verses,
+    {required String lang, required String paragraphLabel}) async {
+  final books = {for (final b in await Bible.instance.books()) b.number: b};
+  if (!context.mounted) return;
+  if (books.isEmpty) {
+    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+      content: Text('Download the Bible first (main menu → Bible).'),
+    ));
+    return;
+  }
+  final english = appProfile.englishOnly || lang == 'en';
+  final bl = english ? BibleLang.english : BibleLang.tamil;
+  // Verses next to each other become one range (John 3:16-18).
+  final ranges = <ScriptureRef>[];
+  for (final id in verses) {
+    final b = id ~/ 1000000, c = id ~/ 1000 % 1000, v = id % 1000;
+    final last = ranges.isEmpty ? null : ranges.last;
+    if (last != null && last.book == b && last.chapter == c && last.lastVerse == v - 1) {
+      ranges[ranges.length - 1] = ScriptureRef(0, 0, b, c, last.verse, v);
+    } else {
+      ranges.add(ScriptureRef(0, 0, b, c, v, v));
+    }
+  }
+  final rows = <(ScriptureRef, String, List<(int, String)>)>[];
+  for (final r in ranges) {
+    final book = books[r.book];
+    if (book == null) continue;
+    List<List<String>> chapters = const [];
+    try {
+      chapters = await Bible.instance.chapters(book, bl);
+    } catch (_) {}
+    final vs = <(int, String)>[];
+    if (r.chapter >= 1 && r.chapter <= chapters.length) {
+      final c = chapters[r.chapter - 1];
+      for (var v = r.verse; v <= r.lastVerse && v <= c.length; v++) {
+        vs.add((v, c[v - 1]));
+      }
+    }
+    final range = r.lastVerse > r.verse ? '${r.verse}-${r.lastVerse}' : '${r.verse}';
+    rows.add((r, '${english ? book.english : book.tamil} ${r.chapter}:$range', vs));
+  }
+  if (!context.mounted) return;
+  final ts = TextSettingsController.of(context).value;
+  final l = english ? 'en' : 'ta';
+  await showModalBottomSheet<void>(
+    context: context,
+    isScrollControlled: true,
+    showDragHandle: true,
+    builder: (ctx) {
+      final theme = Theme.of(ctx);
+      final color = theme.colorScheme.onSurface;
+      return SafeArea(
+        child: ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(ctx).height * 0.75),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+                child: Text(
+                  english
+                      ? 'Bible verses in ¶ $paragraphLabel (${rows.length})'
+                      : '¶ $paragraphLabel — வேத வசனங்கள் (${rows.length})',
+                  style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
+                ),
+              ),
+              Flexible(
+                child: ListView.separated(
+                  shrinkWrap: true,
+                  padding: const EdgeInsets.only(bottom: 16),
+                  itemCount: rows.length,
+                  separatorBuilder: (_, __) => const Divider(height: 1),
+                  itemBuilder: (_, i) {
+                    final (ref, title, vs) = rows[i];
+                    return InkWell(
+                      onTap: () => showScripture(context, ref, lang: lang),
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(20, 10, 20, 10),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(title,
+                                style: theme.textTheme.titleSmall?.copyWith(
+                                    color: theme.colorScheme.primary, fontWeight: FontWeight.w700)),
+                            const SizedBox(height: 4),
+                            for (final (n, t) in vs)
+                              Text.rich(
+                                TextSpan(children: [
+                                  if (vs.length > 1)
+                                    TextSpan(text: '$n  ', style: const TextStyle(fontWeight: FontWeight.w700)),
+                                  TextSpan(text: t),
+                                ]),
+                                style: ts.style(ctx, l, color, fontSize: ts.size - 1),
+                              ),
+                          ],
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    },
+  );
+}

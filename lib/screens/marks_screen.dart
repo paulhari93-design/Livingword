@@ -10,6 +10,7 @@ import '../l10n.dart';
 import '../models/highlight.dart';
 import 'bible_reader_screen.dart';
 import 'reader_screen.dart';
+import '../widgets/open_message.dart';
 
 /// ⋮ → Bookmarks & highlights: every bookmark, and every highlight in all messages
 /// and the Bible, in one place. Tap one to go straight there.
@@ -59,8 +60,8 @@ Future<void> _openPlace(BuildContext context,
     }
     return;
   }
-  final message = await Library.instance.message(info);
-  if (!context.mounted) return;
+  final message = await loadMessage(context, info);
+  if (message == null || !context.mounted) return;
   Navigator.of(context).push(MaterialPageRoute(
     builder: (_) => ReaderScreen(message: message, initialParagraph: place, flashParagraph: true),
   ));

@@ -7,6 +7,7 @@ import '../data/bookmarks.dart';
 import '../data/news.dart';
 import '../data/progress.dart';
 import '../data/scripture.dart';
+import '../data/verse_refs.dart';
 import '../services/share_quote.dart';
 import '../services/volume_keys.dart';
 import '../widgets/verse_sheet.dart';
@@ -14,6 +15,7 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 
 import '../data/library.dart';
+import '../data/search_db.dart';
 import '../data/mark_mirror.dart';
 import '../data/prefs.dart';
 import '../data/reader_store.dart';
@@ -27,6 +29,7 @@ import '../widgets/marking.dart';
 import '../models/message.dart';
 import '../theme/reading_theme.dart';
 import '../theme/text_settings.dart';
+import '../widgets/book_justify.dart';
 import '../widgets/marker_text.dart';
 import 'message_lang_switch.dart';
 import 'notes_screen.dart';
@@ -126,24 +129,24 @@ class _ReaderScreenState extends State<ReaderScreen> with SingleTickerProviderSt
     if (n.depth == 0 && n is ScrollUpdateNotification && n.dragDetails != null) {
       final d = n.scrollDelta ?? 0;
       // Scrolling down goes full screen; scrolling up brings the title bar and Back again.
-      if (d > 6 && n.metrics.pixels > 40) _setImmersive(true);
-      if (d < -6) _setImmersive(false);
+      if (d > 4 && n.metrics.pixels > 40) _setImmersive(true);
+      if (d < -4) _setImmersive(false);
     }
+    // Back at the top of the message: the bars are always there.
+    if (n.depth == 0 && n is ScrollUpdateNotification && n.metrics.pixels <= 0) _setImmersive(false);
     return _onScrollNotification(n);
   }
 
-  /// A tap on blank space (margins, gaps between paragraphs): close the chosen lines,
-  /// or hide / show the bars.
+  /// A tap on blank space (margins, gaps between paragraphs): close the chosen lines.
+  /// (While scrolling, the bars come and go by scrolling only, not by a tap.)
   void _onBlankTap() {
-    if (_sel != null) {
-      setState(() => _sel = null);
-      return;
-    }
-    _setImmersive(!_immersive);
+    if (_sel != null) setState(() => _sel = null);
   }
 
   // Bible references in each paragraph (tap = show the verse).
   Map<int, List<ScriptureRef>> _refs = {};
+  /// Paragraph -> the Bible verses it quotes (from the PC: references and English quotes).
+  Map<int, List<int>> _verseLinks = {};
 
   // How far the message is read (0..1), for the progress line and "min left".
   final _progress = ValueNotifier<double>(0);
@@ -153,6 +156,7 @@ class _ReaderScreenState extends State<ReaderScreen> with SingleTickerProviderSt
 
   // Search-in-reader state
   String _query = ''; // normalized
+  bool _queryAll = false; // All words (each word marked) instead of Exact phrase
   List<int> _matchParas = []; // paragraphs that contain the query
   int _matchIndex = 0;
 
@@ -215,7 +219,13 @@ class _ReaderScreenState extends State<ReaderScreen> with SingleTickerProviderSt
   void _follow(int paragraph, double fraction) {
     if (!_scroll.hasClients || _userScrolling || paragraph >= _keys.length) return;
     final box = _keys[paragraph].currentContext?.findRenderObject();
-    if (box is! RenderBox) return;
+    if (box is! RenderBox) {
+      // A long book: not built there yet. Get near it; the next move lines it up.
+      _following = true;
+      _scrollNear(paragraph);
+      _following = false;
+      return;
+    }
     final viewport = RenderAbstractViewport.maybeOf(box);
     if (viewport == null) return;
     final start = viewport.getOffsetToReveal(box, 0).offset;
@@ -381,6 +391,7 @@ class _ReaderScreenState extends State<ReaderScreen> with SingleTickerProviderSt
     BookmarkStore.instance.removeListener(_loadPageBookmarks);
     _thumbScroll?.dispose();
     _flipView?.dispose();
+    _strip?.dispose();
     _scroll.dispose();
     super.dispose();
   }
@@ -405,24 +416,14 @@ class _ReaderScreenState extends State<ReaderScreen> with SingleTickerProviderSt
       if (p != null && p > 0 && ReadingProgress.instance.of(id) < ReadingProgress.done) start = p;
     }
     _remember(start);
-    final other = await Library.instance
-        .find(widget.message.code, widget.message.lang == 'en' ? 'ta' : 'en');
-    Message? otherMessage;
-    List<Highlight>? otherHls;
-    if (other != null) {
-      try {
-        otherMessage = await Library.instance.message(other);
-        otherHls = await _store.loadHighlights(otherMessage.storageId);
-      } catch (_) {}
-    }
     if (!mounted) return;
     setState(() {
       _fontSize = size;
       _highlights = hls;
-      _other = other;
-      _otherMessage = otherMessage;
-      _otherHighlights = otherHls;
     });
+    // The same message in the other language (for the switch and copying marks): after
+    // the message is on the screen, so opening is not held up by it.
+    Future<void>.delayed(const Duration(milliseconds: 400), _loadOther);
     _findScripture();
     final q = widget.searchQuery;
     if (q != null && q.trim().isNotEmpty) {
@@ -442,14 +443,83 @@ class _ReaderScreenState extends State<ReaderScreen> with SingleTickerProviderSt
     }
   }
 
+  Future<void> _loadOther() async {
+    if (!mounted) return;
+    final other = await Library.instance
+        .find(widget.message.code, widget.message.lang == 'en' ? 'ta' : 'en');
+    Message? otherMessage;
+    List<Highlight>? otherHls;
+    if (other != null) {
+      try {
+        otherMessage = await Library.instance.message(other);
+        otherHls = await _store.loadHighlights(otherMessage.storageId);
+      } catch (_) {}
+    }
+    if (!mounted) return;
+    setState(() {
+      _other = other;
+      _otherMessage = otherMessage;
+      _otherHighlights = otherHls;
+    });
+  }
+
+  // (Not used now: the 🔗 beside paragraphs is turned off.)
+  // ignore: unused_element
+  Future<void> _findVerseLinks() async {
+    final m = widget.message;
+    final links = await VerseRefs.instance.forMessage(m.lang, m.code);
+    if (mounted && links.isNotEmpty) setState(() => _verseLinks = links);
+  }
+
+  /// The verses paragraph [i] quotes (its references and the quotes found on the PC).
+  List<int> _versesOf(int i) {
+    final out = <int>{...?_verseLinks[i]};
+    for (final r in _refs[i] ?? const <ScriptureRef>[]) {
+      for (var v = r.verse; v <= r.lastVerse && v < r.verse + 30; v++) {
+        out.add(r.book * 1000000 + r.chapter * 1000 + v);
+      }
+    }
+    return out.toList()..sort();
+  }
+
+  /// Room left of the text for the 🔗 of paragraphs that quote the Bible.
+  static const double _gutter = 0; // (the 🔗 beside paragraphs is turned off: 16 to show it)
+
+  /// The 🔗 beside paragraph [i] (empty room when it quotes no verse).
+  Widget _linkMark(int i, double fontSize) {
+    final has = (_verseLinks[i]?.isNotEmpty ?? false) || (_refs[i]?.isNotEmpty ?? false);
+    if (_gutter == 0 || !has || widget.message.heads.containsKey(i)) return const SizedBox(width: _gutter);
+    final line = fontSize * ts.value.lineHeight;
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: () => showParagraphVerses(context, _versesOf(i),
+          lang: widget.message.lang, paragraphLabel: _paraLabel(i)),
+      child: SizedBox(
+        width: _gutter,
+        height: math.max(line, 24),
+        child: Align(
+          alignment: Alignment(-0.6, line >= 24 ? 0 : -1),
+          child: Icon(Icons.link, size: 14, color: Theme.of(context).colorScheme.primary.withValues(alpha: 0.75)),
+        ),
+      ),
+    );
+  }
+
   Future<void> _findScripture() async {
     final finder = await ScriptureFinder.get();
     if (finder == null || !mounted) return;
     final found = <int, List<ScriptureRef>>{};
     final paras = widget.message.paragraphs;
+    // A few paragraphs at a time, letting the screen draw in between (never a stop).
+    final clock = Stopwatch()..start();
     for (var i = 0; i < paras.length; i++) {
       final r = finder.find(paras[i]);
       if (r.isNotEmpty) found[i] = r;
+      if (clock.elapsedMilliseconds > 6) {
+        await Future<void>.delayed(const Duration(milliseconds: 16));
+        if (!mounted) return;
+        clock.reset();
+      }
     }
     if (mounted && found.isNotEmpty) setState(() => _refs = found);
   }
@@ -541,12 +611,14 @@ class _ReaderScreenState extends State<ReaderScreen> with SingleTickerProviderSt
 
   void _applySearch(String rawQuery, {int? jumpTo}) {
     final q = normalizeQuery(rawQuery);
+    final all = searchAllWords.value;
     final paras = <int>[];
     for (var i = 0; i < widget.message.paragraphs.length; i++) {
-      if (findMatches(widget.message.paragraphs[i], q).isNotEmpty) paras.add(i);
+      if (hasMatch(widget.message.paragraphs[i], q, allWords: all)) paras.add(i);
     }
     setState(() {
       _query = q;
+      _queryAll = all;
       _matchParas = paras;
       _matchIndex = jumpTo != null ? math.max(0, paras.indexOf(jumpTo)) : 0;
     });
@@ -564,6 +636,142 @@ class _ReaderScreenState extends State<ReaderScreen> with SingleTickerProviderSt
     _jumpToParagraph(_matchParas[_matchIndex]);
   }
 
+  /// The first line of a paragraph without a number starts a little in, as in printed
+  /// books (a numbered paragraph starts with its number, as before).
+  TextSpan _indent() => const TextSpan(text: paragraphIndent);
+  static final _numberedRe = RegExp(r'^\s*\d{1,4}[.)]?(\s|$)');
+  bool _wantsIndent(String text) => !_numberedRe.hasMatch(text);
+
+  /// A book's heading: bold, centred (see the callers), a little bigger for chapters.
+  TextStyle _headStyle(TextStyle body, int? head) {
+    if (head == null) return body;
+    final size = body.fontSize ?? _fontSize;
+    if (head == 4) return body.copyWith(fontWeight: FontWeight.w700); // a question (Q&A)
+    return body.copyWith(fontWeight: FontWeight.w700, fontSize: head == 1 ? size + 3 : size + 1);
+  }
+
+  /// ☰ Contents of a book (only books with headings): the chapters and side headings;
+  /// tap one to go straight there.
+  void _openContents() {
+    final m = widget.message;
+    final en = m.lang == 'en';
+    // A chapter's lines ("CHAPTER ONE" + its title) make one entry; the Bible
+    // reference under the title is not listed.
+    final entries = <(int, int, String)>[]; // (paragraph, level, text)
+    final keys = m.heads.keys.toList()..sort();
+    for (final i in keys) {
+      final level = m.heads[i]!;
+      if (level == 3) continue;
+      if (level == 1 && entries.isNotEmpty && entries.last.$2 == 1 && entries.last.$1 == i - 1) {
+        final last = entries.removeLast();
+        entries.add((last.$1, 1, '${last.$3} — ${m.paragraphs[i]}'));
+        continue;
+      }
+      // A question (Q&A): "236. What does…" -> "Q.236 What does…".
+      final text = level == 4
+          ? m.paragraphs[i].replaceFirstMapped(RegExp(r'^(?:\d+\s\s)?(\d{1,4})\.\s*'), (q) => 'Q.${q[1]} ')
+          : m.paragraphs[i];
+      entries.add((i, level, text));
+    }
+    final current = _inPageMode
+        ? (_pages.currentState?.currentParagraph ?? 0)
+        : _currentParagraph();
+    var here = 0; // the entry the reader is in now
+    for (var k = 0; k < entries.length; k++) {
+      if (entries[k].$1 <= current) here = k;
+    }
+    showGeneralDialog<void>(
+      context: context,
+      barrierDismissible: true,
+      barrierLabel: en ? 'Contents' : 'பொருளடக்கம்',
+      barrierColor: Colors.black45,
+      transitionDuration: const Duration(milliseconds: 220),
+      pageBuilder: (context, _, __) {
+        final theme = Theme.of(context);
+        final width = math.min(MediaQuery.sizeOf(context).width * 0.86, 420.0);
+        return Align(
+          alignment: Alignment.centerLeft,
+          child: Material(
+            color: theme.colorScheme.surface,
+            elevation: 12,
+            child: SizedBox(
+              width: width,
+              height: double.infinity,
+              child: SafeArea(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 12, 4, 4),
+                      child: Row(
+                        children: [
+                          Icon(Icons.toc, color: theme.colorScheme.primary),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Text(
+                                entries.every((e) => e.$2 == 4)
+                                    ? (en ? 'Questions' : 'கேள்விகள்')
+                                    : (en ? 'Contents' : 'பொருளடக்கம்'),
+                                style: theme.textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w700)),
+                          ),
+                          IconButton(
+                            icon: const Icon(Icons.close),
+                            onPressed: () => Navigator.of(context).pop(),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const Divider(height: 1),
+                    Expanded(
+                      child: ListView.builder(
+                        // Open where the reader is now.
+                        controller: ScrollController(initialScrollOffset: math.max(0, here - 3) * 48.0),
+                        itemCount: entries.length,
+                        itemBuilder: (context, k) {
+                          final (p, level, text) = entries[k];
+                          final chapter = level == 1;
+                          return Material(
+                            color: k == here
+                                ? theme.colorScheme.primaryContainer.withValues(alpha: 0.6)
+                                : Colors.transparent,
+                            child: InkWell(
+                              onTap: () {
+                                Navigator.of(context).pop();
+                                if (_pagePanelOpen) _closePageView();
+                                _jumpToParagraph(p);
+                              },
+                              child: Padding(
+                                padding: EdgeInsets.fromLTRB(chapter || level == 4 ? 16 : 32, chapter ? 14 : 10, 16, 10),
+                                child: Text(
+                                  text,
+                                  maxLines: level == 4 ? 3 : null,
+                                  overflow: level == 4 ? TextOverflow.ellipsis : null,
+                                  style: chapter
+                                      ? theme.textTheme.titleSmall?.copyWith(
+                                          fontWeight: FontWeight.w800, color: theme.colorScheme.primary)
+                                      : theme.textTheme.bodyMedium,
+                                ),
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+      transitionBuilder: (context, a, _, child) => SlideTransition(
+        position: Tween(begin: const Offset(-1, 0), end: Offset.zero)
+            .animate(CurvedAnimation(parent: a, curve: Curves.easeOut)),
+        child: child,
+      ),
+    );
+  }
+
   void _jumpToParagraph(int index) {
     // Page mode: go to the page where that paragraph starts.
     if (_inPageMode) {
@@ -571,20 +779,53 @@ class _ReaderScreenState extends State<ReaderScreen> with SingleTickerProviderSt
       return;
     }
     // Wait for the layout, then scroll so the paragraph is near the top.
-    WidgetsBinding.instance.addPostFrameCallback((_) {
+    var tries = 6;
+    void go(Duration _) {
       final ctx = _keys[index].currentContext;
-      if (ctx == null) return;
+      if (ctx == null) {
+        // A long book is built only around the screen: first get near the paragraph.
+        if (tries-- > 0 && _scrollNear(index)) WidgetsBinding.instance.addPostFrameCallback(go);
+        return;
+      }
       // Just below the top bar (which lies over the text while it is shown).
       final view = _scroll.hasClients ? _scroll.position.viewportDimension : 0.0;
       final under = !_immersive && view > 0 ? _barHeight / view : 0.0;
       Scrollable.ensureVisible(
         ctx,
         alignment: (0.06 + under).clamp(0.0, 0.6),
-        duration: const Duration(milliseconds: 350),
+        duration: tries < 6 ? Duration.zero : const Duration(milliseconds: 350),
         curve: Curves.easeOut,
       );
-    });
+    }
+
+    WidgetsBinding.instance.addPostFrameCallback(go);
   }
+
+  /// Long books are built only around the screen (fast to open): jumps to about where
+  /// paragraph [index] is, judging by the paragraphs built now. False if it can't.
+  bool _scrollNear(int index) {
+    if (!_scroll.hasClients) return false;
+    var count = 0;
+    var height = 0.0;
+    for (final k in _keys) {
+      final box = k.currentContext?.findRenderObject();
+      if (box is RenderBox && box.hasSize) {
+        count++;
+        height += box.size.height + 16;
+      }
+    }
+    final pos = _scroll.position;
+    final per = count > 0 ? height / count : 120.0;
+    final here = _currentParagraph();
+    final target = (pos.pixels + (index - here) * per).clamp(pos.minScrollExtent, pos.maxScrollExtent);
+    if ((target - pos.pixels).abs() < 1) return false;
+    _scroll.jumpTo(target);
+    return true;
+  }
+
+  /// A long book (the Church Ages book) is built only around the screen, so it opens
+  /// at once; normal messages are built whole as before.
+  bool get _lazyList => widget.message.paragraphs.length >= 500;
 
   /// The paragraph at the top of the screen right now.
   int _currentParagraph() {
@@ -689,11 +930,15 @@ class _ReaderScreenState extends State<ReaderScreen> with SingleTickerProviderSt
       ));
     }
     for (var i = 0; i < m.paragraphs.length; i++) {
-      blocks.add(PdfBlock(TextSpan(
-        style: PdfExport.body,
-        children: markedSpans(m.paragraphs[i], _highlights.where((h) => h.paragraph == i),
-            chosenColor: Colors.transparent),
-      )));
+      final head = m.heads[i];
+      blocks.add(PdfBlock(
+        TextSpan(
+          style: head == null ? PdfExport.body : PdfExport.body.copyWith(fontWeight: FontWeight.w700),
+          children: markedSpans(m.paragraphs[i], _highlights.where((h) => h.paragraph == i),
+              chosenColor: Colors.transparent),
+        ),
+        align: head == null || head == 4 ? TextAlign.left : TextAlign.center,
+      ));
     }
     await PdfExport.saveWithMessages(
       context,
@@ -952,8 +1197,8 @@ class _ReaderScreenState extends State<ReaderScreen> with SingleTickerProviderSt
       }
     }
     if (_query.isNotEmpty) {
-      for (final m in findMatches(text, _query)) {
-        for (var k = m; k < math.min(n, m + _query.length); k++) {
+      for (final (m, len) in matchRanges(text, _query, allWords: _queryAll)) {
+        for (var k = m; k < math.min(n, m + len); k++) {
           colors[k] = _searchColor;
         }
       }
@@ -1072,7 +1317,7 @@ class _ReaderScreenState extends State<ReaderScreen> with SingleTickerProviderSt
   bool _onWords(int index, Offset local) {
     final box = _textKeys[index]?.currentContext?.findRenderObject();
     if (box is! RenderParagraph) return true;
-    final len = widget.message.paragraphs[index].length;
+    final len = shownText(box).length;
     final boxes = box.getBoxesForSelection(TextSelection(baseOffset: 0, extentOffset: len));
     return boxes.any((b) => b.toRect().inflate(6).contains(local));
   }
@@ -1080,7 +1325,7 @@ class _ReaderScreenState extends State<ReaderScreen> with SingleTickerProviderSt
   /// Which character of paragraph [index] is under [local] (a point inside its text).
   int _offsetAt(int index, Offset local) {
     final box = _textKeys[index]?.currentContext?.findRenderObject();
-    if (box is RenderParagraph) return box.getPositionForOffset(local).offset;
+    if (box is RenderParagraph) return shownToText(shownText(box), box.getPositionForOffset(local).offset);
     return 0;
   }
 
@@ -1117,10 +1362,13 @@ class _ReaderScreenState extends State<ReaderScreen> with SingleTickerProviderSt
     // Each paragraph is drawn once and then only moved while scrolling. Without this,
     // every paragraph of the whole message was drawn again for every frame of a
     // scroll, which made long Tamil messages (heavier letters to draw) blur and stutter.
-    return RepaintBoundary(child: AnimatedContainer(
+    return Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      _linkMark(index, _fontSize),
+      Expanded(child: RepaintBoundary(child: AnimatedContainer(
       key: _keys[index],
       duration: const Duration(milliseconds: 400),
-      margin: const EdgeInsets.only(bottom: 16),
+      // (A heading of a book gets a little more room above it.)
+      margin: EdgeInsets.only(top: widget.message.heads.containsKey(index) ? 14 : 0, bottom: 16),
       decoration: BoxDecoration(
         color: _flash == index ? const Color(0x4087CEEB) : Colors.transparent,
         borderRadius: BorderRadius.circular(6),
@@ -1130,21 +1378,28 @@ class _ReaderScreenState extends State<ReaderScreen> with SingleTickerProviderSt
       child: Builder(builder: (context) {
         return GestureDetector(
           behavior: HitTestBehavior.opaque,
-          // On the words: choose the line. On empty space (after a short line, etc.):
-          // show / hide the title bar.
-          // A tap anywhere (words too) shows / hides the bars, as in page mode. Only a
-          // Bible reference opens its verse. Long press chooses the line (mark bar).
+          // Scrolling: one tap on the words chooses the line (up to the , ; . — a
+          // single word before a comma goes on to the next stop), with the same
+          // toolbar and colours as page mode. Tap more lines to stretch the choice;
+          // tap the chosen lines again to close. A Bible reference opens its verse; a
+          // highlight is chosen whole. The bars come and go by scrolling, not by a tap.
           onTapUp: (d) {
-            if (_sel == null && _onWords(index, d.localPosition)) {
+            if (_onWords(index, d.localPosition)) {
               final o = _offsetAt(index, d.localPosition);
-              for (final r in _refs[index] ?? const <ScriptureRef>[]) {
-                if (o >= r.start && o < r.end) {
-                  showScripture(context, r, lang: widget.message.lang);
-                  return;
+              if (_sel == null) {
+                for (final r in _refs[index] ?? const <ScriptureRef>[]) {
+                  if (o >= r.start && o < r.end) {
+                    showScripture(context, r, lang: widget.message.lang);
+                    return;
+                  }
                 }
+                // A tap on a highlight chooses it (to delete it or change its colour).
+                if (_chooseMarkAt(index, o)) return;
+                HapticFeedback.selectionClick();
               }
-              // A tap on a highlight chooses it (to delete it or change its colour).
-              if (_chooseMarkAt(index, o)) return;
+              _toolbarColours = false;
+              _onTapText(index, o);
+              return;
             }
             _onBlankTap();
           },
@@ -1153,16 +1408,28 @@ class _ReaderScreenState extends State<ReaderScreen> with SingleTickerProviderSt
           onLongPressMoveUpdate: (d) => _selectMove(d.globalPosition),
           onLongPressEnd: (d) => _selectEnd(),
           // Highlights look drawn with a marker pen.
-          child: MarkerText(
-            span: TextSpan(
-              style: ts.value.style(context, widget.message.lang, textColor, fontSize: _fontSize),
-              children: _spansFor(index, text),
-            ),
-            builder: (s) => Text.rich(key: key, s, textAlign: ts.value.align),
-          ),
+          // Justified: laid out like a printed book (even spaces, no big holes).
+          child: LayoutBuilder(builder: (context, box) {
+            final head = widget.message.heads[index];
+            final span = TextSpan(
+              style: _headStyle(
+                  ts.value.style(context, widget.message.lang, textColor, fontSize: _fontSize), head),
+              children: [if (head == null && _wantsIndent(text)) _indent(), ..._spansFor(index, text)],
+            );
+            final align = head != null && head != 4 ? TextAlign.center : ts.value.align;
+            final book = align == TextAlign.justify
+                ? bookJustify(span, box.maxWidth, MediaQuery.textScalerOf(context),
+                    outer: DefaultTextStyle.of(context).style)
+                : null;
+            return MarkerText(
+              span: book ?? span,
+              builder: (s) => Text.rich(key: key, s, textAlign: book != null ? TextAlign.start : align),
+            );
+          }),
         );
       }),
-    ));
+    ))),
+    ]);
   }
 
   // ---------------- pinch to zoom ----------------
@@ -1239,7 +1506,7 @@ class _ReaderScreenState extends State<ReaderScreen> with SingleTickerProviderSt
         onPointerCancel: (e) {
           _endPointer(e.pointer);
         },
-        // Tap on blank space: hide / show the bars (taps on text still choose lines).
+        // Tap on blank space: close the chosen lines (taps on text choose lines).
         child: GestureDetector(
         behavior: HitTestBehavior.translucent,
         onTap: _onBlankTap,
@@ -1253,14 +1520,27 @@ class _ReaderScreenState extends State<ReaderScreen> with SingleTickerProviderSt
           crossAxisMargin: 3,
           mainAxisMargin: 6,
           thumbColor: textColor.withValues(alpha: 0.35),
-          child: SingleChildScrollView(
+          child: _lazyList
+              ? ListView.builder(
+                  controller: _scroll,
+                  padding: EdgeInsets.fromLTRB(20 - _gutter, 16 + (widget.embedded ? 0 : _barHeight), 24, 48),
+                  cacheExtent: 2500, // a few screens ready above and below
+                  itemCount: m.paragraphs.length + 1,
+                  itemBuilder: (_, k) => k == 0
+                      ? (m.heading.isNotEmpty
+                          ? Padding(padding: const EdgeInsets.only(left: _gutter), child: _heading(m, textColor))
+                          : const SizedBox.shrink())
+                      : _paragraph(k - 1, m.paragraphs[k - 1], textColor),
+                )
+              : SingleChildScrollView(
             controller: _scroll,
             // Room at the top for the bar that lies over the text.
-            padding: EdgeInsets.fromLTRB(20, 16 + (widget.embedded ? 0 : _barHeight), 24, 48),
+            padding: EdgeInsets.fromLTRB(20 - _gutter, 16 + (widget.embedded ? 0 : _barHeight), 24, 48),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                if (m.heading.isNotEmpty) _heading(m, textColor),
+                if (m.heading.isNotEmpty)
+                  Padding(padding: const EdgeInsets.only(left: _gutter), child: _heading(m, textColor)),
                 for (var i = 0; i < m.paragraphs.length; i++)
                   _paragraph(i, m.paragraphs[i], textColor),
               ],
@@ -1324,8 +1604,9 @@ class _ReaderScreenState extends State<ReaderScreen> with SingleTickerProviderSt
                 ),
               ),
             ),
-            // Chosen words (long press): handles, magnifier and the toolbar above them.
-            ..._selectionLayers(theme),
+            // Chosen words (long press): magnifier and the toolbar above them (no handles
+            // while scrolling).
+            ..._selectionLayers(theme, handles: false),
           ],
         ),
     );
@@ -1390,8 +1671,12 @@ class _ReaderScreenState extends State<ReaderScreen> with SingleTickerProviderSt
     }
     for (var i = 0; i < m.paragraphs.length; i++) {
       final text = m.paragraphs[i];
-      blocks.add(PageBlock(text, body,
-          paragraph: i, align: ts.value.align, spans: (s, e) => _spansFor(i, text, s, e)));
+      final head = m.heads[i];
+      blocks.add(PageBlock(text, _headStyle(body, head),
+          paragraph: i,
+          align: head != null && head != 4 ? TextAlign.center : ts.value.align,
+          // (The first-line indent only where the paragraph starts, not on the next page.)
+          spans: (s, e) => [if (s == 0 && head == null && _wantsIndent(text)) _indent(), ..._spansFor(i, text, s, e)]));
     }
     _blocksKey = key;
     return _blocks = blocks;
@@ -1418,6 +1703,75 @@ class _ReaderScreenState extends State<ReaderScreen> with SingleTickerProviderSt
   int _flipPage = 0;
 
   int _flipStart = 0; // the page that was open when the page view opened
+
+  // The row of small pages under the page view (tap one to go there at once).
+  ScrollController? _strip;
+  static const double _stripW = 40, _stripGap = 6;
+
+  final Map<int, List<_MiniLine>> _mini = {};
+  double? _miniCpl; // letters in a line, about
+
+  /// The lines of a small page, with where the highlights / bold / underlines are on
+  /// them (worked out from the letters, not drawn from the text: fast).
+  // (The row of small pages is turned off for now.)
+  // ignore: unused_element
+  List<_MiniLine> _miniLines(PageReaderState st, int page) {
+    final hit = _mini[page];
+    if (hit != null) return hit;
+    final size = st.pageSize;
+    final lineH = _fontSize * ts.value.lineHeight;
+    final rows = size.height > 0 ? size.height / lineH : 20.0;
+    // Letters in a line: from the full pages (all but the last).
+    var cpl = _miniCpl;
+    if (cpl == null) {
+      var chars = 0, parts = 0, pages = 0;
+      for (var k = 0; k < math.min(st.pageCount - 1, 12); k++) {
+        for (final (_, s, e) in st.piecesOf(k)) {
+          chars += e - s;
+          parts++;
+        }
+        pages++;
+      }
+      cpl = pages == 0 ? 40.0 : math.max(12.0, chars / math.max(1, pages * rows - parts * 0.7));
+      _miniCpl = cpl;
+    }
+    final out = <_MiniLine>[];
+    var row = 0.0;
+    for (final (p, s, e) in st.piecesOf(page)) {
+      final len = e - s;
+      final lines = math.max(1, (len / cpl).ceil());
+      final marks = p < 0 ? const <Highlight>[] : _highlights.where((h) => h.paragraph == p && h.start < e && h.end > s);
+      for (var l = 0; l < lines; l++) {
+        final a = s + (l * cpl).round(), b = math.min(e, s + ((l + 1) * cpl).round());
+        final full = l < lines - 1 || e < (p >= 0 ? widget.message.paragraphs[p].length : e);
+        final x1 = full ? 1.0 : ((b - a) / cpl).clamp(0.15, 1.0);
+        final x0 = p < 0 ? (1 - x1) / 2 : 0.0;
+        final ms = <(double, double, Highlight)>[];
+        for (final h in marks) {
+          final ha = math.max(a, h.start), hb = math.min(b, h.end);
+          if (ha >= hb) continue;
+          ms.add((x0 + (ha - a) / cpl, x0 + math.min(x1, (hb - a) / cpl), h));
+        }
+        out.add(_MiniLine(row / rows, x0, x0 + x1, ms));
+        row += 1;
+      }
+      row += 0.6; // the space after a paragraph
+    }
+    return _mini[page] = out;
+  }
+
+  double _stripOffset(int page) {
+    final w = MediaQuery.sizeOf(context).width;
+    return math.max(0, page * (_stripW + _stripGap) - (w - _stripW) / 2);
+  }
+
+  /// Keeps the page shown in the middle of the small row.
+  void _centerStrip(int page) {
+    final c = _strip;
+    if (c == null || !c.hasClients) return;
+    final to = _stripOffset(page).clamp(0.0, c.position.maxScrollExtent);
+    c.animateTo(to, duration: const Duration(milliseconds: 200), curve: Curves.easeOut);
+  }
   int? _backPage; // "Back to …": the page read before jumping to another one
 
   void _openPageView() {
@@ -1425,11 +1779,23 @@ class _ReaderScreenState extends State<ReaderScreen> with SingleTickerProviderSt
     _flipPage = _pageNo;
     _flipStart = _pageNo;
     _flipView = PageController(initialPage: _pageNo, viewportFraction: 0.68);
+    _strip?.dispose();
+    _strip = ScrollController(initialScrollOffset: _stripOffset(_pageNo));
+    _mini.clear(); // (the marks may have changed)
+    _miniCpl = null;
     setState(() => _pagePanelOpen = true);
     _setImmersive(false);
   }
 
   /// Back to full-screen reading, on [page] (or the page that was open).
+  /// The number printed at the start of paragraph [index] (else its place).
+  String _paraLabel(int index) {
+    final ps = widget.message.paragraphs;
+    if (index < 0 || index >= ps.length) return '${index + 1}';
+    final m = RegExp(r'^\s*(\d{1,4})').firstMatch(ps[index]);
+    return m?.group(1) ?? '${index + 1}';
+  }
+
   void _closePageView({int? page}) {
     if (page != null && page != _pageNo) {
       _backPage = _pageNo; // remember where the reading was, for "Back to …"
@@ -1527,7 +1893,10 @@ class _ReaderScreenState extends State<ReaderScreen> with SingleTickerProviderSt
       }
       return;
     }
-    final p = st.firstParagraphOf(page);
+    // The first paragraph that BEGINS on this page (a paragraph carried over from the page
+    // before belongs to that page: bookmarking it put the ribbon on the page before).
+    final starts = [for (final (para, start, _) in st.piecesOf(page)) if (para >= 0 && start == 0) para];
+    final p = starts.isNotEmpty ? starts.first : st.firstParagraphOf(page);
     final text = m.paragraphs[p];
     final r = await BookmarkStore.instance.add(Bookmark(
       kind: 'message',
@@ -1553,7 +1922,10 @@ class _ReaderScreenState extends State<ReaderScreen> with SingleTickerProviderSt
     final size = st.pageSize;
     final en = widget.message.lang == 'en' || appProfile.englishOnly;
     final count = _pageCount;
-    final label = en ? 'Page ${_flipPage + 1} of $count' : 'பக்கம் ${_flipPage + 1} / $count';
+    final para = _paraLabel(st.paragraphOnPage(_flipPage));
+    final label = en
+        ? 'Page ${_flipPage + 1} of $count · ¶ $para'
+        : 'பக்கம் ${_flipPage + 1} / $count · ¶ $para';
     // Moved away in this view: back to where it opened; else the page read before a jump.
     final int? back = _flipPage != _flipStart
         ? _flipStart
@@ -1581,7 +1953,10 @@ class _ReaderScreenState extends State<ReaderScreen> with SingleTickerProviderSt
                 child: PageView.builder(
                   controller: ctrl,
                   itemCount: count,
-                  onPageChanged: (i) => setState(() => _flipPage = i),
+                  onPageChanged: (i) {
+                    setState(() => _flipPage = i);
+                    _centerStrip(i);
+                  },
                   itemBuilder: (_, i) => Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 14),
                     child: Center(
@@ -1651,11 +2026,15 @@ class _ReaderScreenState extends State<ReaderScreen> with SingleTickerProviderSt
               elevation: 6,
               child: SafeArea(
                 top: false,
-                child: Padding(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Padding(
                   padding: const EdgeInsets.fromLTRB(16, 6, 8, 6),
                   child: Row(
                     children: [
                       Text(label, style: theme.textTheme.bodySmall),
+                      const SizedBox(width: 8),
                       Expanded(
                         child: count < 2
                             ? const SizedBox(height: 48)
@@ -1666,11 +2045,14 @@ class _ReaderScreenState extends State<ReaderScreen> with SingleTickerProviderSt
                                 onChanged: (v) {
                                   setState(() => _flipPage = v.round());
                                   ctrl.jumpToPage(v.round());
+                                  _centerStrip(v.round());
                                 },
                               ),
                       ),
                     ],
                   ),
+                ),
+                  ],
                 ),
               ),
             ),
@@ -1699,10 +2081,10 @@ class _ReaderScreenState extends State<ReaderScreen> with SingleTickerProviderSt
       final r = paragraph();
       if (r == null) return null;
       if (onWordsOnly) {
-        final boxes = r.getBoxesForSelection(TextSelection(baseOffset: 0, extentOffset: end - start));
+        final boxes = r.getBoxesForSelection(TextSelection(baseOffset: 0, extentOffset: shownText(r).length));
         if (!boxes.any((x) => x.toRect().inflate(6).contains(local))) return null;
       }
-      return start + r.getPositionForOffset(local).offset;
+      return start + shownToText(shownText(r), r.getPositionForOffset(local).offset);
     }
 
     return GestureDetector(
@@ -1730,7 +2112,7 @@ class _ReaderScreenState extends State<ReaderScreen> with SingleTickerProviderSt
       child: Builder(builder: (c) {
         textContext = c;
         _pieceCtx['$i:$start:$end'] = c;
-        return pageText(c, b.span(start, end), b.align);
+        return pageText(c, b.span(start, end), b.align, continues: end < b.text.length);
       }),
     );
   }
@@ -1790,11 +2172,23 @@ class _ReaderScreenState extends State<ReaderScreen> with SingleTickerProviderSt
       final d = dx + dy * 3;
       if (d >= bestD) continue;
       final inside = Offset(global.dx.clamp(rect.left + 1, rect.right - 1), global.dy.clamp(rect.top + 1, rect.bottom - 1));
-      final pos = r.getPositionForOffset(r.globalToLocal(inside));
-      final w = r.getWordBoundary(pos);
-      var ws = w.start, we = w.end;
-      // Not just a space: take the word next to it.
+      final shown = shownText(r);
+      final sp = r.getPositionForOffset(r.globalToLocal(inside));
+      final sw = r.getWordBoundary(sp);
+      // (Drawn text -> message text: a word split over two lines has a separator in it.)
+      final pos = TextPosition(offset: shownToText(shown, sp.offset));
+      var ws = shownToText(shown, sw.start), we = shownToText(shown, sw.end);
+      // A word split over two lines: the whole word.
       final text = widget.message.paragraphs[p];
+      final atSplit = (sw.end < shown.length && shown[sw.end] == bookBreak) ||
+          (sw.start > 0 && shown[sw.start - 1] == bookBreak);
+      while (atSplit && ws > 0 && text[s + ws - 1].trim().isNotEmpty) {
+        ws--;
+      }
+      while (atSplit && s + we < e && text[s + we].trim().isNotEmpty) {
+        we++;
+      }
+      // Not just a space: take the word next to it.
       while (we > ws && text[s + we - 1].trim().isEmpty) {
         we--;
       }
@@ -1862,7 +2256,9 @@ class _ReaderScreenState extends State<ReaderScreen> with SingleTickerProviderSt
   (Offset, double)? _caret(int p, int offset, {bool atEnd = false}) {
     for (final (pp, s, e, r) in _visibleText()) {
       if (pp != p || offset < s || offset > e) continue;
-      final pos = TextPosition(offset: offset - s, affinity: atEnd ? TextAffinity.upstream : TextAffinity.downstream);
+      final pos = TextPosition(
+          offset: textToShown(shownText(r), offset - s),
+          affinity: atEnd ? TextAffinity.upstream : TextAffinity.downstream);
       final local = r.getOffsetForCaret(pos, Rect.zero);
       final h = r.getFullHeightForCaret(pos) ?? (_fontSize * 1.6);
       return (r.localToGlobal(local), h);
@@ -1909,7 +2305,7 @@ class _ReaderScreenState extends State<ReaderScreen> with SingleTickerProviderSt
   }
 
   /// The handles, the magnifier and the toolbar for the chosen words (page mode).
-  List<Widget> _selectionLayers(ThemeData theme) {
+  List<Widget> _selectionLayers(ThemeData theme, {bool handles = true}) {
     final sel = _sel;
     if (sel == null) {
       _toolbarColours = false; // next time the toolbar starts with its buttons
@@ -1949,8 +2345,8 @@ class _ReaderScreenState extends State<ReaderScreen> with SingleTickerProviderSt
       );
     }
 
-    if (a != null) out.add(handle(true, a));
-    if (b != null) out.add(handle(false, b));
+    if (handles && a != null) out.add(handle(true, a));
+    if (handles && b != null) out.add(handle(false, b));
 
     final mag = _magnifierAt;
     if (mag != null) {
@@ -2195,13 +2591,24 @@ class _ReaderScreenState extends State<ReaderScreen> with SingleTickerProviderSt
             SizedBox(
               height: titleRow,
               child: Padding(
-                padding: const EdgeInsets.fromLTRB(16, 0, 16, 4),
+                padding: EdgeInsets.fromLTRB(m.heads.isNotEmpty ? 4 : 16, 0, 16, 4),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                // ☰ Contents in front of the title: only in a book with chapters and side headings.
+                if (m.heads.isNotEmpty)
+                  IconButton(
+                    tooltip: en ? 'Contents' : 'பொருளடக்கம்',
+                    icon: Icon(Icons.toc, color: theme.colorScheme.primary),
+                    onPressed: _openContents,
+                  ),
+                Expanded(
                 // (Shrinks rather than overflowing if a font is taller still.)
                 child: FittedBox(
                   fit: BoxFit.scaleDown,
                   alignment: Alignment.bottomLeft,
                   child: SizedBox(
-                    width: MediaQuery.sizeOf(context).width - 32,
+                    width: MediaQuery.sizeOf(context).width - (m.heads.isNotEmpty ? 68 : 32),
                     child: Column(
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -2218,6 +2625,9 @@ class _ReaderScreenState extends State<ReaderScreen> with SingleTickerProviderSt
                   ],
                 ),
                   ),
+                ),
+                ),
+                  ],
                 ),
               ),
             ),
@@ -2247,7 +2657,9 @@ class _ReaderScreenState extends State<ReaderScreen> with SingleTickerProviderSt
             child: PageReader(
               key: _pages,
               blocks: _pageBlocks(m, textColor),
-              padding: EdgeInsets.fromLTRB(24, _pageTopInset + 20, 24, 40),
+              padding: EdgeInsets.fromLTRB(24 - _gutter, _pageTopInset + 20, 24, 40),
+              gutter: _gutter,
+              gutterBuilder: (b, start) => start == 0 ? _linkMark(b.paragraph, _fontSize) : null,
               initialParagraph: _pageStart,
               sideways: settings.sideways,
               animate: settings.animate,
@@ -2310,4 +2722,55 @@ class _ReaderScreenState extends State<ReaderScreen> with SingleTickerProviderSt
       ),
     );
   }
+}
+
+/// One line of a small page: where it is (0..1 down the page), how wide, and its marks.
+class _MiniLine {
+  const _MiniLine(this.y, this.x0, this.x1, this.marks);
+  final double y, x0, x1;
+  final List<(double, double, Highlight)> marks;
+}
+
+/// A tiny page in the row of pages: grey lines in place of the text, with the
+/// highlights in their colours, bold darker and underlines in blue, where they are.
+// ignore: unused_element
+class _MiniPage extends CustomPainter {
+  _MiniPage(this.lines, this.text, this.bold, this.under);
+  final List<_MiniLine> lines;
+  final Color text, bold, under;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    const pad = 3.0;
+    final w = size.width - pad * 2, h = size.height - pad * 2;
+    final step = lines.length > 1 ? (lines[1].y - lines[0].y) * h : 3.0;
+    final stroke = (step * 0.45).clamp(0.6, 1.8);
+    final base = Paint()
+      ..color = text
+      ..strokeWidth = stroke;
+    for (final l in lines) {
+      final y = pad + l.y * h + stroke;
+      if (y > size.height - pad) break;
+      canvas.drawLine(Offset(pad + l.x0 * w, y), Offset(pad + l.x1 * w, y), base);
+      for (final (a, b, m) in l.marks) {
+        final x0 = pad + a * w, x1 = pad + b * w;
+        switch (m.style) {
+          case MarkStyle.color:
+            canvas.drawRect(Rect.fromLTRB(x0, y - step * 0.45, x1, y + step * 0.45),
+                Paint()..color = m.color.color);
+          case MarkStyle.bold:
+            canvas.drawLine(Offset(x0, y), Offset(x1, y), Paint()
+              ..color = bold
+              ..strokeWidth = stroke * 1.8);
+          case MarkStyle.underline:
+            canvas.drawLine(Offset(x0, y + stroke * 1.2), Offset(x1, y + stroke * 1.2), Paint()
+              ..color = under
+              ..strokeWidth = 1);
+        }
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(_MiniPage old) => !identical(old.lines, lines) || old.text != text;
 }

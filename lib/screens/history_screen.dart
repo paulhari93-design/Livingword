@@ -5,6 +5,7 @@ import '../data/profile.dart';
 import '../data/progress.dart';
 import '../l10n.dart';
 import 'reader_screen.dart';
+import '../widgets/open_message.dart';
 
 /// ⋮ → வரலாறு / History: how many messages have been read, and every message
 /// opened with how far it is read and how many times it was read to the end.
@@ -55,8 +56,8 @@ class _HistoryScreenState extends State<HistoryScreen> {
   Future<void> _open(HistoryEntry e) async {
     final info = await Library.instance.find(e.code, e.lang);
     if (info == null || !mounted) return;
-    final message = await Library.instance.message(info);
-    if (!mounted) return;
+    final message = await loadMessage(context, info);
+    if (message == null || !mounted) return;
     Navigator.of(context).push(MaterialPageRoute(
       builder: (_) => ReaderScreen(message: message, initialParagraph: e.paragraph > 0 ? e.paragraph : null),
     ));
@@ -91,8 +92,6 @@ class _HistoryScreenState extends State<HistoryScreen> {
       );
     } else {
       final read = rows.where((r) => r.e.timesRead > 0).length;
-      final times = rows.fold<int>(0, (n, r) => n + r.e.timesRead);
-      final reading = rows.where((r) => r.e.progress > 0.02 && r.e.progress < ReadingProgress.done).length;
       body = ListView.separated(
         itemCount: rows.length + 1,
         separatorBuilder: (_, i) => const Divider(height: 1),
@@ -104,8 +103,6 @@ class _HistoryScreenState extends State<HistoryScreen> {
               child: Row(
                 children: [
                   _stat(theme, '$read', 'வாசித்து முடித்தவை\nMessages read'),
-                  _stat(theme, '$reading', 'வாசித்துக்கொண்டிருப்பவை\nReading now'),
-                  _stat(theme, '$times', 'மொத்த முறை\nTimes read'),
                 ],
               ),
             );
@@ -129,19 +126,22 @@ class _HistoryScreenState extends State<HistoryScreen> {
                         child: Text(r.title,
                             style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w600)),
                       ),
-                      if (e.timesRead > 0)
                         Container(
                           margin: const EdgeInsets.only(left: 8),
                           padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
                           decoration: BoxDecoration(
-                            color: theme.colorScheme.primaryContainer,
+                            color: e.timesRead > 0
+                                ? theme.colorScheme.primaryContainer
+                                : theme.colorScheme.surfaceContainerHighest,
                             borderRadius: BorderRadius.circular(12),
                           ),
                           child: Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
-                              Icon(Icons.check, size: 14, color: theme.colorScheme.onPrimaryContainer),
-                              const SizedBox(width: 3),
+                              if (e.timesRead > 0) ...[
+                                Icon(Icons.check, size: 14, color: theme.colorScheme.onPrimaryContainer),
+                                const SizedBox(width: 3),
+                              ],
                               Text(
                                 e.lang == 'en' || appProfile.englishOnly
                                     ? '${e.timesRead}×'

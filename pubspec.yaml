@@ -1,7 +1,7 @@
 name: livingword
 description: Tamil e-reader for translated messages.
 publish_to: 'none'
-version: 1.0.10+11
+version: 1.0.14+15
 
 environment:
   sdk: ">=3.4.0 <4.0.0"
@@ -21,6 +21,11 @@ dependencies:
   package_info_plus: any
   # Share a quote as a picture.
   share_plus: '>=11.0.0'
+  # Instant search: SQLite with full-text search (FTS5), its own copy built into the app.
+  sqlite3: ^2.4.0
+  sqlite3_flutter_libs: ^0.5.20
+  # New app versions from Google Play: noticed and installed inside the app.
+  in_app_update: ^4.2.0
 
 dev_dependencies:
   flutter_test:
@@ -36,6 +41,7 @@ flutter:
     - assets/splash.jpg
     - assets/messages_logo.jpg
     - assets/home_jesus.jpg
+    - assets/home_jesus_sketch.jpg
 
   # Reading fonts (Advanced settings → Text). All from Google Fonts, free (SIL Open Font License).
   fonts:
@@ -114,3 +120,7 @@ flutter_launcher_icons:
   adaptive_icon_background: "assets/icon/icon_bg.png"
   adaptive_icon_foreground: "assets/icon/icon_fg.png"
   min_sdk_android: 21
+  windows:
+    generate: true
+    image_path: "assets/icon/icon.png"
+    icon_size: 256

@@ -110,7 +110,7 @@ class _MarkerPainter extends CustomPainter {
       final lines = <Rect>[];
       for (final b in boxes) {
         final r = b.toRect();
-        if (r.width <= 0) continue;
+        if (r.width <= 0 || r.height <= 1) continue; // (a justified gap: joined below)
         final i = lines.indexWhere((l) => (l.center.dy - r.center.dy).abs() < r.height * 0.5);
         if (i < 0) {
           lines.add(r);

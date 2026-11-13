@@ -69,3 +69,5 @@ _update*
 _to_delete/
 *.tgz
 *.md5
+windows/
+windows_app/

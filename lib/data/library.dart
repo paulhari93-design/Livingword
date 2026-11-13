@@ -73,7 +73,8 @@ class Library {
   static final Library instance = Library._();
 
   final Map<String, List<MessageInfo>> _catalogs = {}; // lang -> list
-  final Map<String, Message> _messages = {}; // 'lang/code' -> message
+  final Map<String, Message> _messages = {}; // 'lang/code' -> message (oldest first)
+  static const _keepInMemory = 8;
 
   /// Forget cached data (after a download/sync) so the next read uses the new files.
   void reload() {
@@ -106,13 +107,33 @@ class Library {
     return null;
   }
 
+  /// Messages whose file on the phone could not be read ('lang/CODE'): downloaded again
+  /// at the next check (lib/data/cloud.dart).
+  final Set<String> broken = {};
+
   Future<Message> message(MessageInfo info) async {
     final key = '${info.lang}/${info.code}';
-    final cached = _messages[key];
-    if (cached != null) return cached;
+    final cached = _messages.remove(key);
+    if (cached != null) {
+      _messages[key] = cached; // now the most recently used
+      return cached;
+    }
     final raw = await LocalFiles.instance.readString('${messageFolder(info.lang)}/${info.file}');
-    final m = Message.fromJson(jsonDecode(raw!) as Map<String, dynamic>, lang: info.lang);
+    final Message m;
+    try {
+      if (raw == null) throw StateError('message file missing: ${info.code}');
+      // A long message is read in the background, so the screen does not wait for it.
+      m = raw.length > 150000 ? await compute(_readMessage, (raw, info.lang)) : _readMessage((raw, info.lang));
+    } catch (_) {
+      broken.add('${info.lang}/${info.code.toUpperCase()}');
+      rethrow;
+    }
     _messages[key] = m;
+    // Only the last few messages stay in memory (a long reading session must not fill
+    // the phone's memory); an older one is read again from the phone in a moment.
+    while (_messages.length > _keepInMemory) {
+      _messages.remove(_messages.keys.first);
+    }
     return m;
   }
 
@@ -158,3 +179,6 @@ List<int> findMatches(String text, String q) {
   }
   return result;
 }
+
+Message _readMessage((String, String) a) =>
+    Message.fromJson(jsonDecode(a.$1) as Map<String, dynamic>, lang: a.$2);

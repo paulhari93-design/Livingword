@@ -75,6 +75,7 @@ class MarkBar extends StatelessWidget {
     this.onSendToNotes,
     this.onBookmark,
     this.onShare,
+    this.onMessages,
   });
 
   final ValueChanged<HighlightColor> onColor;
@@ -85,6 +86,7 @@ class MarkBar extends StatelessWidget {
   final VoidCallback? onSendToNotes; // 📝 add the chosen lines to MyNotes
   final VoidCallback? onBookmark; // 🔖 bookmark this place
   final VoidCallback? onShare; // share the chosen words as a picture
+  final VoidCallback? onMessages; // (Bible) the messages that quote this verse
 
   @override
   Widget build(BuildContext context) {
@@ -125,6 +127,11 @@ class MarkBar extends StatelessWidget {
                 IconButton(tooltip: 'Bookmark', icon: const Icon(Icons.bookmark_add_outlined), onPressed: onBookmark),
               if (onShare != null)
                 IconButton(tooltip: 'Share as picture', icon: const Icon(Icons.share_outlined), onPressed: onShare),
+              if (onMessages != null)
+                IconButton(
+                    tooltip: 'Messages that quote this verse',
+                    icon: const Icon(Icons.forum_outlined),
+                    onPressed: onMessages),
               IconButton(tooltip: 'Copy', icon: const Icon(Icons.copy), onPressed: onCopy),
               IconButton(tooltip: 'Remove marks', icon: const Icon(Icons.format_clear), onPressed: onClear),
               IconButton(tooltip: 'Close', icon: const Icon(Icons.close), onPressed: onClose),

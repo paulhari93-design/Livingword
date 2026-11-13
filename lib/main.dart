@@ -1,3 +1,5 @@
+import 'widgets/news_popup.dart';
+import 'data/search_db.dart';
 import 'dart:async';
 
 import 'package:firebase_core/firebase_core.dart';
@@ -42,6 +44,7 @@ Future<void> main() async {
   runApp(const LivingWordApp());
   unawaited(Push.init());
   unawaited(NewsStore.instance.load());
+  unawaited(SearchDb.instance.init()); // where the search index is kept
   unawaited(VolumeKeys.loadSetting());
   unawaited(themeController.load().timeout(const Duration(seconds: 3)).catchError((_) {}));
   unawaited(textSettings.load().timeout(const Duration(seconds: 3)).catchError((_) {}));
@@ -56,6 +59,7 @@ class LivingWordApp extends StatelessWidget {
       valueListenable: themeController,
       builder: (context, theme, _) => MaterialApp(
         title: 'LivingWord',
+        navigatorKey: appNavigatorKey, // lets the "what's new" pop-up show on any screen
         debugShowCheckedModeBanner: false,
         theme: theme.toThemeData(),
         home: const SplashScreen(),

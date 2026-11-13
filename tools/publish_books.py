@@ -13,6 +13,7 @@ Options:
     --dry-run      only show what would happen, upload nothing
     --no-notify    upload new books without sending a notification
     --remove CODE  take a book out of the app (e.g. --remove 53-0218)
+    --full         read every file again (normally only new / changed files are read)
 """
 import argparse
 import base64
@@ -26,9 +27,14 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from docx_to_json import parse_docx  # noqa: E402
 from messagehub_to_json import parse_messagehub
+from vgr_book_to_json import parse_vgr_book, parse_vgr_tamil_book
+from book_chapters import split_chapters, CHAPTER_BOOKS
+from qa_questions import mark_from_pdf as mark_questions
 from vgr_pdf_to_json import parse_vgr_pdf  # noqa: E402
 from vgr_tamil_pdf import parse_vgr_tamil_pdf  # noqa: E402
-from align import align  # noqa: E402
+from align import align, align_numbers  # noqa: E402
+from any_to_json import parse_any  # noqa: E402
+from publish_cache import PublishCache  # noqa: E402
 
 PROJECT = Path(__file__).resolve().parent.parent
 TOPIC = "new_messages"
@@ -83,17 +89,28 @@ def send_notification(new_items, english=False):
     from firebase_admin import messaging
 
     if english and len(new_items) == 1:
-        title = "New English Message / புதிய ஆங்கில செய்தி"
+        title = "Additional English message / கூடுதல் ஆங்கில செய்தி"
         body = f"{new_items[0]['code']}  {new_items[0]['title']}"
     elif english:
-        title = f"{len(new_items)} New English Messages"
+        title = f"{len(new_items)} Additional English messages"
         body = ", ".join(i["title"] for i in new_items[:3]) + ("…" if len(new_items) > 3 else "")
-    elif len(new_items) == 1:
-        title = "புதிய செய்தி / New Message"
-        body = f"{new_items[0]['code']}  {new_items[0]['title']}"
     else:
-        title = f"{len(new_items)} புதிய செய்திகள் / New Messages"
-        body = ", ".join(i["title"] for i in new_items[:3]) + ("…" if len(new_items) > 3 else "")
+        # Tamil: "Newly translated" only for the ones you marked y; the rest are "Additional".
+        nt = [i for i in new_items if i.get("nt")]
+        if len(nt) == len(new_items):
+            title = ("புதிதாக மொழிபெயர்க்கப்பட்ட தமிழ் செய்தி / Newly translated Tamil message"
+                     if len(nt) == 1 else
+                     f"{len(nt)} புதிதாக மொழிபெயர்க்கப்பட்ட தமிழ் செய்திகள் / Newly translated Tamil messages")
+        elif not nt:
+            title = ("கூடுதல் செய்தி / Additional message" if len(new_items) == 1 else
+                     f"{len(new_items)} கூடுதல் செய்திகள் / Additional messages")
+        else:
+            title = (f"{len(nt)} புதிய மொழிபெயர்ப்பு, {len(new_items) - len(nt)} கூடுதல் செய்திகள் / "
+                     f"{len(nt)} newly translated, {len(new_items) - len(nt)} additional")
+        if len(new_items) == 1:
+            body = f"{new_items[0]['code']}  {new_items[0]['title']}"
+        else:
+            body = ", ".join(i["title"] for i in new_items[:3]) + ("…" if len(new_items) > 3 else "")
     # Tamil news goes to English+Tamil readers; English news also to English-only readers.
     target = ({"condition": f"'{TOPIC}' in topics || '{TOPIC}_en' in topics"} if english
               else {"topic": TOPIC})
@@ -106,13 +123,22 @@ def send_notification(new_items, english=False):
     print("Notification sent:", messaging.send(msg))
 
 
-def sync_series(db, dry_run: bool):
-    """series.json (next to the .bat files) -> catalog/series, when it changed."""
+def sync_series(db, dry_run: bool, titles: dict = None):
+    """series.json (next to the .bat files) -> catalog/series, when it changed.
+    A series with "titles_start" (e.g. ["Question", "கேள்வி"]) gets every message whose
+    English or Tamil title starts with one of them (titles: code -> [titles]), so new
+    ones join it by themselves."""
     path = Path(__file__).resolve().parent.parent / "series.json"
     if not path.exists():
         return
-    text = path.read_text(encoding="utf-8")
-    data = json.loads(text)  # stops here if the file has a mistake
+    data = json.loads(path.read_text(encoding="utf-8"))  # stops here if the file has a mistake
+    for s in data:
+        starts = s.pop("titles_start", None)
+        if starts and titles:
+            found = {c for c, ts in titles.items()
+                     if any(t.strip().lower().startswith(p.lower()) for t in ts for p in starts)}
+            s["codes"] = sorted(set(s.get("codes", [])) | found)
+    text = json.dumps(data, ensure_ascii=False, sort_keys=True)
     version = hashlib.sha1(text.encode("utf-8")).hexdigest()[:12]
     snap = db.document("catalog/series").get()
     if snap.exists and (snap.to_dict() or {}).get("version") == version:
@@ -163,14 +189,35 @@ def sync_language(db, local, catalog_path, collection, args, label):
     if args.dry_run:
         return [], first_publish
 
+    # New Tamil messages: your own new translations are announced as "Newly translated
+    # Tamil message"; anything else (other translators' books, VGR, ...) as "Additional message".
+    if collection == "messages" and new and not first_publish and len(new) <= 20 and not args.no_notify:
+        print()
+        print("  Which of the NEW messages are newly translated (your new translation)?")
+        print("  Type y and Enter for a new translation; just Enter = additional message.")
+        for b in new:
+            try:
+                ans = input(f"    {b['code']}  {b['title']}  - newly translated? (y / Enter): ")
+            except EOFError:
+                ans = ""
+            b["nt"] = ans.strip().lower() in ("y", "yes", "ஆம்")
+        print()
+
     for b in new + changed:
         # Full text (read by older app versions) ...
+        # A whole book (e.g. BK-AGES in Tamil, 3 MB) is too big for one Firestore document
+        # (1 MB): it goes only in the compressed form below, which the app reads.
+        big = len(b["json"].encode("utf-8")) > 900_000
         db.document(f"{collection}/{b['code']}").set(
-            {"code": b["code"], "title": b["title"], "version": b["version"], "json": b["json"]})
+            {"code": b["code"], "title": b["title"], "version": b["version"],
+             "json": "" if big else b["json"]})
     for b in new + changed + compress:
         # ... and the compressed copy the app downloads now.
         db.document(f"{collection}_z/{b['code']}").set({"version": b["version"], "z": zipped(b["json"])})
-        cloud[b["code"]] = {"code": b["code"], "title": b["title"], "version": b["version"], "z": True}
+        entry = {"code": b["code"], "title": b["title"], "version": b["version"], "z": True}
+        if b.get("nt") or cloud.get(b["code"], {}).get("nt"):
+            entry["nt"] = True  # announced as a newly translated Tamil message
+        cloud[b["code"]] = entry
     for code in removing:
         del cloud[code]
         db.document(f"{collection}/{code}").delete()
@@ -186,7 +233,11 @@ def sync_language(db, local, catalog_path, collection, args, label):
 def add_book(local, code, title, paragraphs, heading, name, extra=None):
     if code in local:
         print(f"WARNING: two files have code {code}; using {name}")
-    data = {"code": code, "title": title, "heading": heading, "paragraphs": paragraphs}
+    data = {"code": code, "title": title, "heading": heading, "paragraphs": list(paragraphs)}
+    # A book's headings (bold, centred, and the Contents menu in the app).
+    heads = getattr(paragraphs, "heads", None)
+    if heads:
+        data["heads"] = [[i, level] for i, level in sorted(heads.items())]
     data.update(extra or {})
     text = compact(data)
     local[code] = {"code": code, "title": title, "json": text, "version": version_of(text)}
@@ -202,7 +253,13 @@ def main():
     ap.add_argument("--prune", action="store_true",
                     help="remove from the app every message that is not in your folders")
     ap.add_argument("--force", action="store_true", help="re-upload every book (silently)")
+    ap.add_argument("--full", action="store_true",
+                    help="read every file again (don't use what was remembered from last time)")
     args = ap.parse_args()
+    # A book now published as its chapters: the old whole-book item leaves the app.
+    args.remove += list(CHAPTER_BOOKS)
+    # Files unchanged since the last run are taken from what was remembered (fast).
+    cache = PublishCache(use=not args.full)
 
     folder = Path(args.books)
     if not folder.is_dir():
@@ -214,7 +271,7 @@ def main():
     for f in sorted(folder.glob("*.docx")):
         if f.name.startswith("~$"):  # Word's temporary lock file while a document is open
             continue
-        parsed = parse_docx(f)
+        parsed = cache.parse(f, "docx", parse_docx)
         if not parsed:
             continue
         code, title, paragraphs, heading = parsed
@@ -223,29 +280,40 @@ def main():
         if inside and inside[0].upper() != code.upper():
             print(f"WARNING: {f.name}\n         file name says {code}, but the document says {inside[0]}."
                   f" Please check the file name.")
-        tamil_parsed.append((code, title, paragraphs, heading, f.name))
+        tamil_parsed.append((code, title, paragraphs, heading, f.name, "word"))
 
     # 1b) English. First choice: VGR (APP_Books\English_VGR). For any message VGR does not
     #     have, the MessageHub copy (APP_Books\English) is used.
     english = {}
     en_paragraphs = {}
     en_sources = {"VGR": 0, "MessageHub": 0}
+    en_hub_heads = {}  # code -> heading of the English MessageHub copy (for the place)
     for sub, source in (("English_VGR", "VGR"), ("English", "MessageHub")):
         en_folder = folder / sub
         if not en_folder.is_dir():
             continue
         for f in sorted(list(en_folder.glob("*.messagehub")) + list(en_folder.glob("*.htm*"))
                         + list(en_folder.glob("*.pdf"))):
-            if f.suffix.lower() == ".pdf":
+            if f.suffix.lower() == ".pdf" and re.match(r"^(ENG\s*)?BK-", f.stem, re.I):
+                parsed = cache.parse(f, "vgr_book", parse_vgr_book)  # a VGR book (e.g. BK-AGES), not a sermon
+            elif f.suffix.lower() == ".pdf":
                 code_m = re.match(r"^(\d{2}-\d{4}[A-Za-z]?)", f.stem)
                 if code_m and code_m.group(1).upper() in en_paragraphs:
                     continue
-                parsed = parse_vgr_pdf(f)
+                parsed = cache.parse(f, "vgr_pdf", parse_vgr_pdf)
+                # Questions And Answers: each (bold) question its own paragraph, marked.
+                if parsed and re.match(r"(?i)question", parsed[1]):
+                    parsed = mark_questions(f, parsed, tamil=False)
             else:
-                parsed = parse_messagehub(f)
+                parsed = cache.parse(f, "messagehub", parse_messagehub)
+                if parsed:
+                    en_hub_heads[parsed[0].upper()] = parsed[3]  # its heading has the place
             if not parsed or parsed[0].upper() in en_paragraphs:
                 continue
-            add_book(english, *parsed, f.name)
+            # (A book published as its chapters, e.g. the Church Ages: CAB-00 … CAB-10.)
+            for part in split_chapters(parsed, english=True):
+                add_book(english, *part, f.name)
+                en_paragraphs[part[0].upper()] = part[2]
             en_paragraphs[parsed[0].upper()] = parsed[2]
             en_sources[source] += 1
     if en_sources["VGR"]:
@@ -254,41 +322,108 @@ def main():
     # 1b2) Tamil, in this order: 1. your own Word files, 2. MessageHub (APP_Books\Tamil_MessageHub),
     #      3. VGR (APP_Books\Tamil_VGR). A message is taken from the first place that has it.
     have = {c.upper() for c, *_ in tamil_parsed}
+    qa_codes = {c.upper() for c, b in english.items() if b["title"].lower().startswith("question")}
     for sub, source in (("Tamil_MessageHub", "MessageHub"), ("Tamil_VGR", "VGR")):
         ta_folder = folder / sub
         count = 0
         if not ta_folder.is_dir():
             continue
-        for f in sorted(list(ta_folder.glob("*.messagehub")) + list(ta_folder.glob("*.htm*"))
-                        + list(ta_folder.glob("*.pdf"))):
+        # Any of: MessageHub (.messagehub/.htm), Word (.docx), text (.txt) or PDF (.pdf).
+        found = []
+        for pattern in ("*.messagehub", "*.htm*", "*.pdf", "*.docx", "*.txt"):
+            found += [f for f in ta_folder.glob(pattern) if not f.name.startswith("~$")]
+        for f in sorted(found):
             code_m = re.match(r"^(\d{2}-\d{4}[A-Za-z]?)", f.stem)
             if code_m and code_m.group(1).upper() in have:
                 continue  # already taken from an earlier place in the order
-            parsed = parse_vgr_tamil_pdf(f) if f.suffix.lower() == ".pdf" else parse_messagehub(f)
+            if sub == "Tamil_VGR" and f.suffix.lower() == ".pdf" and re.match(r"^(TAM\s*)?BK-", f.stem, re.I):
+                parsed = cache.parse(f, "vgr_tamil_book", parse_vgr_tamil_book)  # a VGR book (e.g. BK-AGES), not a sermon
+            elif sub == "Tamil_VGR" and f.suffix.lower() == ".pdf":
+                parsed = cache.parse(f, "vgr_tamil_pdf", parse_vgr_tamil_pdf)  # VGR's own Tamil fonts
+                if parsed and parsed[0].upper() in qa_codes:
+                    parsed = mark_questions(f, parsed, tamil=True)
+            else:
+                parsed = cache.parse(f, "any", lambda x: parse_any(x, vgr_pdf=parse_vgr_tamil_pdf))
+            # The code in the file name wins over the one written inside the file
+            # (e.g. 52-0726.messagehub has "52-0725" in its heading by mistake).
+            if parsed and code_m and code_m.group(1).upper() != parsed[0].upper():
+                fixed, wrong = code_m.group(1).upper(), parsed[0]
+                print(f"  {f.name}: code {wrong} inside the file, using {fixed} from its name")
+                heading = [dict(h, t=fixed) if h.get("k") == "info" and h.get("t", "").upper() == wrong.upper() else h
+                           for h in parsed[3]]
+                parsed = (fixed, parsed[1], parsed[2], heading)
             if not parsed or parsed[0].upper() in have:
                 continue
-            code, title, paragraphs, heading = parsed
-            tamil_parsed.append((code, title, paragraphs, heading, f.name))
-            have.add(code.upper())
+            # Your own files and VGR's sermons keep the English paragraph numbers;
+            # MessageHub's don't (and a book has no numbers).
+            book = re.match(r"^(TAM\s*)?BK-", f.stem, re.I)
+            kind = "vgr" if sub == "Tamil_VGR" and not book else "messagehub"
+            for code, title, paragraphs, heading in split_chapters(parsed, english=False):
+                tamil_parsed.append((code, title, paragraphs, heading, f.name, kind))
+                have.add(code.upper())
+            have.add(parsed[0].upper())
             count += 1
         if count:
             print(f"Tamil: using {count} from {source} (for messages not found earlier in the order)")
 
     # 1c) Match Tamil paragraphs to English paragraphs (for the language switch)
-    for code, title, paragraphs, heading, name in tamil_parsed:
+    #     Your translations and VGR's: by paragraph number (they are the same as English).
+    #     MessageHub: by the length and numbers in the text (its paragraphs differ).
+    for code, title, paragraphs, heading, name, kind in tamil_parsed:
         en = en_paragraphs.get(code.upper())
-        extra = {"align": align(paragraphs, en)} if en else None
+        extra = None
+        if en:
+            matched = cache.align(paragraphs, en, align_numbers) if kind in ("word", "vgr") else None
+            if matched is None:
+                matched = cache.align(paragraphs, en, align)
+            extra = {"align": matched}
         add_book(tamil, code, title, paragraphs, heading, name, extra)
+    cache.report()
+    cache.save()
     print(f"Found {len(tamil)} Tamil books in {folder}")
     print(f"Found {len(english)} English books")
 
     db = connect(Path(args.key))
 
     # 2) Compare with Firebase and upload what is new or corrected
-    sync_series(db, args.dry_run)
+    titles = {}
+    for books_here in (tamil, english):
+        for code, b in books_here.items():
+            titles.setdefault(code, []).append(b["title"])
+    sync_series(db, args.dry_run, titles)
     new_ta, first_ta = sync_language(db, tamil, "catalog/messages", "messages", args, "Messages")
     new_en, first_en = sync_language(db, english, "catalog/messages_en", "messages_en", args,
                                      "English messages")
+
+    # 2b) The search index the app downloads (instant word and sentence search). Made from
+    #     the messages exactly as they are in the app now.
+    from search_index import sync_search
+    for lang, books_here, path in (("ta", tamil, "catalog/messages"), ("en", english, "catalog/messages_en")):
+        snap = db.document(path).get()
+        items = (snap.to_dict() or {}).get("items", []) if snap.exists else []
+        books = {i["code"]: books_here[i["code"]] for i in items
+                 if i["code"] in books_here and books_here[i["code"]]["version"] == i["version"]}
+        sync_search(db, lang, books, args.dry_run)
+    # 2b') For each Bible verse, the message paragraphs that quote it ("Messages" on a
+    #      verse in the app's Bible). Only the Bible books whose list changed are uploaded.
+    from verse_refs import sync_verse_refs
+    for lang, books_here, path in (("ta", tamil, "catalog/messages"), ("en", english, "catalog/messages_en")):
+        snap = db.document(path).get()
+        items = (snap.to_dict() or {}).get("items", []) if snap.exists else []
+        books = {i["code"]: books_here[i["code"]] for i in items if i["code"] in books_here}
+        try:
+            sync_verse_refs(db, lang, books, PROJECT / "assets" / "bible", args.dry_run)
+        except Exception as e:  # never stop a publish for this
+            print(f"Bible verses quoted in the messages ({lang}): skipped ({e})")
+    # 2b'') Where each message was preached (shown in the app's message list).
+    from places import sync_places
+    try:
+        sync_places(db, english, tamil, en_hub_heads, args.dry_run)
+    except Exception as e:  # never stop a publish for this
+        print(f"Places: skipped ({e})")
+    # 2c) The Bible's search indexes (made once; again only if the Bible files change).
+    from search_index import sync_bible_search
+    sync_bible_search(db, PROJECT / "assets" / "bible", args.dry_run)
 
     if args.dry_run:
         print("(dry run: nothing uploaded)")

@@ -4,6 +4,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 
+import 'book_justify.dart';
 import 'marker_text.dart';
 
 /// One block of text to lay out on pages: a heading line or a paragraph.
@@ -31,15 +32,44 @@ class PageBlock {
 /// phone language mixed in, which made the drawn text a little taller than measured, so
 /// the last line was cut off).
 /// Highlights are drawn like a marker pen (see [MarkerText]).
-Widget pageText(BuildContext context, InlineSpan span, TextAlign align) => MarkerText(
-      span: span,
-      builder: (s) => RichText(
-        text: s,
-        textAlign: align,
-        textDirection: TextDirection.ltr,
-        textScaler: MediaQuery.textScalerOf(context),
-      ),
-    );
+/// Justified text is laid out like a printed book (see [bookJustify]).
+/// [continues]: the paragraph goes on on the next page (its last line here is justified).
+Widget pageText(BuildContext context, InlineSpan span, TextAlign align, {bool continues = false}) {
+  final scaler = MediaQuery.textScalerOf(context);
+  Widget draw(InlineSpan span, TextAlign align) => MarkerText(
+        span: span,
+        builder: (s) => RichText(
+          text: s,
+          textAlign: align,
+          textDirection: TextDirection.ltr,
+          textScaler: scaler,
+        ),
+      );
+  if (align != TextAlign.justify) return draw(span, align);
+  return LayoutBuilder(builder: (context, box) {
+    final book = bookJustify(span, box.maxWidth, scaler, continues: continues);
+    return book == null ? draw(span, align) : draw(book, TextAlign.start);
+  });
+}
+
+/// A painter for [span] laid out exactly as [pageText] draws it at [width].
+TextPainter _painter(InlineSpan span, TextAlign align, TextScaler scaler, double width,
+    {bool continues = false}) {
+  var text = span;
+  var a = align;
+  if (align == TextAlign.justify) {
+    final book = bookJustify(span, width, scaler, continues: continues);
+    if (book != null) {
+      text = book;
+      a = TextAlign.start;
+    }
+  }
+  final tp = TextPainter(text: text, textAlign: a, textDirection: TextDirection.ltr, textScaler: scaler);
+  // (Justified text has its stretched spaces as gaps of exact width.)
+  final gaps = bookGapSizes(text);
+  if (gaps != null) tp.setPlaceholderDimensions(gaps);
+  return tp..layout(maxWidth: width);
+}
 
 /// The part of a block shown on a page (a long paragraph goes on over pages).
 class _Piece {
@@ -65,7 +95,15 @@ class PageReader extends StatefulWidget {
     this.onDoubleTap,
     this.pieceBuilder,
     this.swipeEnabled = true,
+    this.gutter = 0,
+    this.gutterBuilder,
   });
+
+  /// Room left of the text (inside [padding]) for a mark beside a paragraph, e.g. 🔗.
+  final double gutter;
+
+  /// The mark beside a paragraph's part that starts at [start] (null = nothing).
+  final Widget? Function(PageBlock block, int start)? gutterBuilder;
 
   /// false while words are chosen (dragging their handles must not turn the page).
   final bool swipeEnabled;
@@ -219,7 +257,10 @@ class PageReaderState extends State<PageReader> with SingleTickerProviderStateMi
 
   /// The first paragraph on [page] / the page where [paragraph] starts.
   int firstParagraphOf(int page) => _firstParagraph(page);
-  int pageOfParagraph(int paragraph) => _pageOfParagraph(paragraph);
+  int pageOfParagraph(int paragraph) {
+    _layoutUntil(paragraph);
+    return _pageOfParagraph(paragraph);
+  }
 
   /// The last paragraph that is (at least partly) on [page].
   int lastParagraphOf(int page) {
@@ -239,11 +280,21 @@ class PageReaderState extends State<PageReader> with SingleTickerProviderStateMi
         ]
       : const [];
 
+  /// What page [page] holds: (paragraph, start, end) for each part (paragraph -1 = the
+  /// heading); for the small pages in the page view.
+  List<(int, int, int)> piecesOf(int page) => page >= 0 && page < _pages.length
+      ? [for (final p in _pages[page]) (widget.blocks[p.block].paragraph, p.start, p.end)]
+      : const [];
+
   /// Straight to the page where [paragraph] starts (resuming where the reader left off).
   void goToParagraph(int paragraph) {
+    _layoutUntil(paragraph);
     if (_pages.isEmpty) return;
     goTo(_pageOfParagraph(paragraph));
   }
+
+  /// The first paragraph on [page] (its index).
+  int paragraphOnPage(int page) => _firstParagraph(page);
 
   int _firstParagraph(int page) {
     if (page < 0 || page >= _pages.length) return 0;
@@ -256,36 +307,47 @@ class PageReaderState extends State<PageReader> with SingleTickerProviderStateMi
   }
 
   /// Fills pages of [size] with the blocks, splitting paragraphs between lines.
-  List<List<_Piece>> _layout(Size size, TextScaler scaler) {
-    final width = size.width - widget.padding.horizontal;
+  /// Runs a piece at a time ([job]): a long book shows its first pages at once while the
+  /// rest is laid out in the background. [until]: stop once the page where that
+  /// paragraph starts is done; [budget]: stop after that much time.
+  void _layout(_LayoutJob job, {int? until, Duration? budget}) {
+    final size = job.size;
+    final scaler = job.scaler;
+    final width = size.width - widget.padding.horizontal - widget.gutter;
     final height = size.height - widget.padding.vertical;
-    if (width <= 0 || height <= 0) return const [];
-    final pages = <List<_Piece>>[];
-    var page = <_Piece>[];
-    var used = 0.0;
+    if (width <= 0 || height <= 0) {
+      job.done = true;
+      return;
+    }
+    final clock = Stopwatch()..start();
 
     void newPage() {
-      if (page.isNotEmpty) pages.add(page);
-      page = <_Piece>[];
-      used = 0;
+      if (job.page.isNotEmpty) job.pages.add(job.page);
+      job.page = <_Piece>[];
+      job.used = 0;
     }
 
-    for (var b = 0; b < widget.blocks.length; b++) {
-      final block = widget.blocks[b];
-      var start = 0;
-      while (start < block.text.length) {
+    for (; job.b < job.end; job.b++, job.start = 0) {
+      final b = job.b;
+      final block = job.blocks[b];
+      // Far enough? (Checked between paragraphs; the page in progress is not finished.)
+      if (job.start == 0) {
+        if (until != null && block.paragraph > until && job.pages.isNotEmpty &&
+            job.pages.any((pg) => pg.any((q) => job.blocks[q.block].paragraph >= until))) {
+          return;
+        }
+        if (budget != null && clock.elapsed > budget) return;
+      }
+      while (job.start < block.text.length) {
+        final start = job.start;
         final rest = block.text.substring(start);
-        final tp = TextPainter(
-          text: block.span(start, block.text.length),
-          textAlign: block.align,
-          textDirection: TextDirection.ltr,
-          textScaler: scaler,
-        )..layout(maxWidth: width);
+        final tp = _painter(block.span(start, block.text.length), block.align, scaler, width);
         // (A little to spare: the screen rounds to whole pixels.)
-        final room = height - used - 3;
+        final room = height - job.used - 3;
         if (tp.height <= room) {
-          page.add(_Piece(b, start, block.text.length));
-          used += tp.height + block.spaceAfter;
+          job.page.add(_Piece(b, start, block.text.length));
+          job.used += tp.height + block.spaceAfter;
+          job.start = block.text.length;
           break;
         }
         // Only part of it fits: as many whole lines as there is room for. Each try is
@@ -294,16 +356,12 @@ class PageReaderState extends State<PageReader> with SingleTickerProviderStateMi
         int lineEnd(int n) {
           final l = lines[n - 1];
           final pos = tp.getPositionForOffset(Offset(width, l.baseline - l.ascent / 2)).offset;
-          final e = tp.getLineBoundary(TextPosition(offset: pos)).end;
+          // (Drawn text -> message text: a split word has a separator put in.)
+          final e = shownToText(tp.plainText, tp.getLineBoundary(TextPosition(offset: pos)).end);
           return e <= 0 ? rest.length : e;
         }
-        double heightOf(int take) => (TextPainter(
-              text: block.span(start, start + take),
-              textAlign: block.align,
-              textDirection: TextDirection.ltr,
-              textScaler: scaler,
-            )..layout(maxWidth: width))
-            .height;
+        double heightOf(int take) =>
+            _painter(block.span(start, start + take), block.align, scaler, width, continues: true).height;
         var fit = 0;
         var sum = 0.0;
         for (final l in lines) {
@@ -321,24 +379,90 @@ class PageReaderState extends State<PageReader> with SingleTickerProviderStateMi
           fit--;
         }
         if (take == 0) {
-          if (page.isEmpty) {
+          if (job.page.isEmpty) {
             take = lineEnd(1); // a line taller than a page: put it anyway
           } else {
             newPage();
             continue;
           }
         }
-        page.add(_Piece(b, start, start + take));
-        start += take;
+        job.page.add(_Piece(b, start, start + take));
+        var next = start + take;
         // Skip the space where the line broke.
-        while (start < block.text.length && block.text[start] == ' ') {
-          start++;
+        while (next < block.text.length && block.text[next] == ' ') {
+          next++;
         }
+        job.start = next;
         newPage();
       }
     }
     newPage();
-    return pages;
+    job.done = true;
+  }
+
+  _LayoutJob? _job;
+
+  // Opening far into a message (from a search, or where the reader left off): the pages
+  // from that paragraph on are laid out first and shown at once; the pages before it
+  // ([_head]) follow in the background and are then put in front ([_prefix]). (Laying out
+  // everything before it first made the phone stop for a moment.) That paragraph starts
+  // a new page.
+  _LayoutJob? _head;
+  List<List<_Piece>> _prefix = const [];
+  int _tailParagraph = 0; // the paragraph the tail starts with
+
+  void _showPages() => _pages = [..._prefix, ...?_job?.pages];
+
+  /// Puts the pages before the tail in front, once they are ready (not while a page turns).
+  bool _mergeHead() {
+    final head = _head;
+    if (head == null || !head.done) return false;
+    if (_offset != 0 || _settling || _curlImage != null) return false;
+    _prefix = head.pages;
+    _head = null;
+    _page += head.pages.length;
+    return true;
+  }
+
+  /// Lays out the rest of the book in the background, a few milliseconds per frame.
+  void _continueLayout(_LayoutJob job) {
+    if (!mounted || !identical(job, _job)) return;
+    final head = _head;
+    const budget = Duration(milliseconds: 12);
+    var merged = false;
+    if (head != null) {
+      // Keep a few pages ahead of the reader; otherwise the pages before.
+      final ahead = job.pages.length - (_page - _prefix.length);
+      if (!job.done && ahead < 4) {
+        _layout(job, budget: budget);
+      } else if (!head.done) {
+        _layout(head, budget: budget);
+      }
+      if (head.done) merged = _mergeHead();
+    } else if (!job.done) {
+      _layout(job, budget: budget);
+    }
+    setState(_showPages);
+    if (merged) _report();
+    if (job.done && _head == null) {
+      _report();
+    } else {
+      Future<void>.delayed(const Duration(milliseconds: 16), () => _continueLayout(job));
+    }
+  }
+
+  /// Makes sure the pages up to [paragraph] are laid out (going far ahead in a long book).
+  void _layoutUntil(int paragraph) {
+    final job = _job;
+    if (job == null) return;
+    final head = _head;
+    if (head != null && paragraph < _tailParagraph) {
+      // A paragraph before the tail: the pages before are needed now.
+      if (!head.done) _layout(head);
+      if (!_mergeHead()) return;
+    }
+    if (!job.done) _layout(job, until: paragraph);
+    _showPages();
   }
 
   int _pageOfParagraph(int paragraph) {
@@ -348,6 +472,14 @@ class PageReaderState extends State<PageReader> with SingleTickerProviderStateMi
       }
     }
     return 0;
+  }
+
+  Widget _withGutter(Widget? mark, Widget text) {
+    if (widget.gutter <= 0) return text;
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [SizedBox(width: widget.gutter, child: mark), Expanded(child: text)],
+    );
   }
 
   /// Page [i] as drawn on the screen. [plain]: small, for the page list (no taps).
@@ -367,13 +499,19 @@ class PageReaderState extends State<PageReader> with SingleTickerProviderStateMi
               for (final p in _pages[i])
                 Padding(
                   padding: EdgeInsets.only(bottom: widget.blocks[p.block].spaceAfter),
-                  child: !plain && widget.pieceBuilder != null && widget.blocks[p.block].paragraph >= 0
-                      ? widget.pieceBuilder!(widget.blocks[p.block], p.start, p.end)
-                      : pageText(
-                          context,
-                          widget.blocks[p.block].span(p.start, p.end),
-                          widget.blocks[p.block].align,
-                        ),
+                  child: _withGutter(
+                    plain || widget.blocks[p.block].paragraph < 0
+                        ? null
+                        : widget.gutterBuilder?.call(widget.blocks[p.block], p.start),
+                    !plain && widget.pieceBuilder != null && widget.blocks[p.block].paragraph >= 0
+                        ? widget.pieceBuilder!(widget.blocks[p.block], p.start, p.end)
+                        : pageText(
+                            context,
+                            widget.blocks[p.block].span(p.start, p.end),
+                            widget.blocks[p.block].align,
+                            continues: p.end < widget.blocks[p.block].text.length,
+                          ),
+                  ),
                 ),
             ],
           ),
@@ -475,7 +613,32 @@ class PageReaderState extends State<PageReader> with SingleTickerProviderStateMi
         final anchor = _laidOutFor != null && _page < _pages.length && _pages[_page].isNotEmpty
             ? (widget.blocks.length == (_laidOutBlocks?.length ?? -1) ? _pages[_page].first : null)
             : null;
-        _pages = _layout(size, MediaQuery.textScalerOf(context));
+        // Lay out up to the page to show now; the rest follows in the background.
+        final scaler = MediaQuery.textScalerOf(context);
+        final job = _LayoutJob(size, scaler, widget.blocks);
+        _job = job;
+        _head = null;
+        _prefix = const [];
+        final target = anchor != null ? widget.blocks[anchor.block].paragraph : (keep ?? 0);
+        // Far into the message: start the layout at that paragraph (see _head).
+        var tb = 0, before = 0;
+        if (target > 0) {
+          while (tb < widget.blocks.length && widget.blocks[tb].paragraph != target) {
+            before += widget.blocks[tb].text.length;
+            tb++;
+          }
+          if (tb >= widget.blocks.length) tb = 0;
+        }
+        if (tb > 0 && before > 4000) {
+          job.b = tb;
+          _head = _LayoutJob(size, scaler, widget.blocks)..end = tb;
+          _tailParagraph = target;
+        }
+        _layout(job, until: math.max(0, target) + 1);
+        _showPages();
+        if (!job.done || _head != null) {
+          Future<void>.delayed(const Duration(milliseconds: 16), () => _continueLayout(job));
+        }
         _laidOutFor = size;
         _laidOutPadding = widget.padding;
         _laidOutBlocks = widget.blocks;
@@ -686,4 +849,20 @@ class _CurlPainter extends CustomPainter {
   bool shouldRepaint(_CurlPainter old) =>
       old.progress != progress || old.image != image || old.angle != angle || old.pivotY != pivotY ||
       old.radius != radius || old.paper != paper;
+}
+
+
+/// A layout in progress (see PageReaderState._layout).
+class _LayoutJob {
+  _LayoutJob(this.size, this.scaler, this.blocks);
+  final Size size;
+  final TextScaler scaler;
+  final List<PageBlock> blocks;
+  int b = 0; // the block being laid out
+  late int end = blocks.length; // lay out up to (not including) this block
+  int start = 0; // where in it
+  final List<List<_Piece>> pages = [];
+  List<_Piece> page = [];
+  double used = 0;
+  bool done = false;
 }

@@ -24,7 +24,7 @@ Future<T?> pushInLang<T>(BuildContext context, String lang, Widget screen) async
 /// With the English-only profile (or an English screen) only the English part is shown;
 /// on a Tamil screen only the Tamil part.
 String tr(String s) {
-  final lang = appProfile.englishOnly ? 'en' : screenLang.value;
+  final lang = appProfile.englishOnly ? 'en' : (appProfile.tamilOnly ? 'ta' : screenLang.value);
   if (lang == null || !_tamil.hasMatch(s)) return s;
   if (lang == 'ta') return _tamilPart(s);
   final lines = <String>[];

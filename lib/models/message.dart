@@ -42,6 +42,11 @@ class Message {
   /// Tamil only: for each Tamil paragraph, the matching English paragraph index.
   final List<int>? align;
 
+  /// Books (e.g. the Church Ages book): the paragraphs that are headings, with their
+  /// level (1 = chapter, 2 = side heading, 3 = the Bible reference under a chapter
+  /// title). Drawn bold and centred; listed in the Contents side menu.
+  final Map<int, int> heads;
+
   const Message({
     required this.code,
     required this.title,
@@ -49,6 +54,7 @@ class Message {
     this.heading = const [],
     this.lang = 'ta',
     this.align,
+    this.heads = const {},
   });
 
   /// Key for saving highlights (Tamil keeps the old key so existing highlights stay).
@@ -63,5 +69,9 @@ class Message {
             .map((h) => HeadingLine((h as Map)['k'] == 'title', h['t'] as String))
             .toList(),
         paragraphs: (j['paragraphs'] as List).cast<String>(),
+        heads: {
+          for (final h in (j['heads'] as List?) ?? const [])
+            ((h as List)[0] as num).toInt(): (h[1] as num).toInt(),
+        },
       );
 }

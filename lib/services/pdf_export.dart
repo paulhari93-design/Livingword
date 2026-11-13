@@ -1,8 +1,11 @@
+import 'dart:io';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_file_dialog/flutter_file_dialog.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 import '../l10n.dart';
@@ -26,16 +29,21 @@ class PdfExport {
 
   static Future<bool> save({required String fileName, required List<PdfBlock> blocks}) async {
     final pages = await _drawPages(blocks);
-    final doc = pw.Document();
-    for (final png in pages) {
-      final image = pw.MemoryImage(png);
-      doc.addPage(pw.Page(
-        pageFormat: PdfPageFormat.a4,
-        margin: pw.EdgeInsets.zero,
-        build: (_) => pw.Image(image, fit: pw.BoxFit.fill),
-      ));
+    // Putting the pages into the PDF file is heavy work: done in the background, so the
+    // app does not freeze while a long message is saved.
+    final bytes = await compute(_makePdf, pages);
+    if (Platform.isWindows || Platform.isMacOS || Platform.isLinux) {
+      // On a computer: saved in the Downloads folder, and the folder opens with it selected.
+      final dir = await getDownloadsDirectory() ?? await getApplicationDocumentsDirectory();
+      final file = File('${dir.path}${Platform.pathSeparator}$fileName');
+      await file.writeAsBytes(bytes, flush: true);
+      if (Platform.isWindows) {
+        try {
+          await Process.run('explorer', ['/select,', file.path]);
+        } catch (_) {}
+      }
+      return true;
     }
-    final bytes = await doc.save();
     final path = await FlutterFileDialog.saveFile(
       params: SaveFileDialogParams(data: bytes, fileName: fileName, mimeTypesFilter: ['application/pdf']),
     );
@@ -48,7 +56,7 @@ class PdfExport {
     final messenger = ScaffoldMessenger.of(context);
     messenger.showSnackBar(const SnackBar(
       content: Tr('PDF தயாராகிறது… / Making the PDF…'),
-      duration: Duration(seconds: 30),
+      duration: Duration(minutes: 2),
     ));
     try {
       final ok = await save(fileName: fileName, blocks: blocks);
@@ -74,7 +82,10 @@ class PdfExport {
     final pages = <List<_Piece>>[[]];
     var y = _margin;
 
+    var done = 0;
     for (final b in blocks) {
+      // Now and then let the screen draw (a long message has hundreds of paragraphs).
+      if (++done % 15 == 0) await Future<void>.delayed(Duration.zero);
       final tp = TextPainter(
         text: b.span,
         textAlign: b.align,
@@ -122,6 +133,7 @@ class PdfExport {
     final out = <Uint8List>[];
     for (var i = 0; i < pages.length; i++) {
       if (pages[i].isEmpty) continue;
+      await Future<void>.delayed(Duration.zero);
       final recorder = ui.PictureRecorder();
       final canvas = Canvas(recorder);
       canvas.scale(_scale);
@@ -174,4 +186,18 @@ class _Piece {
       : painter = null,
         top = 0,
         bottom = 0;
+}
+
+/// The PDF file from the page pictures (runs in a background isolate).
+Future<Uint8List> _makePdf(List<Uint8List> pages) async {
+  final doc = pw.Document();
+  for (final png in pages) {
+    final image = pw.MemoryImage(png);
+    doc.addPage(pw.Page(
+      pageFormat: PdfPageFormat.a4,
+      margin: pw.EdgeInsets.zero,
+      build: (_) => pw.Image(image, fit: pw.BoxFit.fill),
+    ));
+  }
+  return doc.save();
 }

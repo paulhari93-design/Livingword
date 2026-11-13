@@ -6,7 +6,6 @@ import '../data/local_files.dart';
 import '../data/profile.dart';
 import 'profile_screen.dart';
 import 'section_switch.dart';
-import 'download_screen.dart';
 import 'main_menu_screen.dart';
 
 /// Shown for 2 seconds when the app opens, then goes to the main menu.
@@ -32,15 +31,19 @@ class _SplashScreenState extends State<SplashScreen> {
     // People who installed before profiles existed keep English + Tamil.
     if (setupDone && appProfile.value == null) await appProfile.set(AppProfile.tamilEnglish);
     if (!mounted) return;
-    final Widget next = setupDone
+    // First install: choose the language, then the main menu. The Bible and the Messages
+    // are downloaded from their cards there (they show without colour until then).
+    if (!setupDone && appProfile.value != null) await LocalFiles.instance.markSetupDone();
+    if (!mounted) return;
+    final Widget next = setupDone || appProfile.value != null
         ? const MainMenuScreen()
-        : appProfile.value == null
-            ? ProfileScreen(
-                onChosen: (ctx, _) => Navigator.of(ctx).pushReplacement(
-                  MaterialPageRoute(builder: (_) => const DownloadScreen(firstRun: true)),
-                ),
-              )
-            : const DownloadScreen(firstRun: true);
+        : ProfileScreen(
+            onChosen: (ctx, _) async {
+              await LocalFiles.instance.markSetupDone();
+              if (!ctx.mounted) return;
+              Navigator.of(ctx).pushReplacement(MaterialPageRoute(builder: (_) => const MainMenuScreen()));
+            },
+          );
     final nav = Navigator.of(context);
     nav.pushReplacement(PageRouteBuilder(
       transitionDuration: const Duration(milliseconds: 500),

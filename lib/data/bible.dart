@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 
 import 'local_files.dart';
 import 'prefs.dart';
+import 'profile.dart';
 
 /// One book of the Bible, as listed in bible/books.json.
 class BibleBookInfo {
@@ -48,8 +49,14 @@ enum BibleMode { tamil, english, both }
 class BibleModeController extends ValueNotifier<BibleMode> {
   BibleModeController() : super(BibleMode.tamil) {
     _load();
+    // Changing the language (English only / English + Tamil) changes what is shown.
+    appProfile.addListener(notifyListeners);
   }
   static const _key = 'bible_mode';
+
+  /// English only: always the English Bible (KJV), whatever was chosen before.
+  @override
+  BibleMode get value => appProfile.englishOnly ? BibleMode.english : super.value;
 
   Future<void> _load() async {
     try {
