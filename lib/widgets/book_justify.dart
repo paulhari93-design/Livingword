@@ -74,8 +74,18 @@ const String bookBreak = ' ';
 /// (drawn as a space; never in the messages).
 const String paragraphIndent = '\u3000';
 
-bool _inserted(int cu) => cu == 0x2028 || cu == 0x3000;
-bool _hasInserted(String s) => s.contains(bookBreak) || s.contains(paragraphIndent);
+/// A paragraph number drawn but not in the message (VGR's number shown in place of
+/// MessageHub's): in look-alike digits (full-width), which are skipped like the above.
+String drawnNumber(String label) => String.fromCharCodes(
+    label.codeUnits.map((c) => c >= 0x30 && c <= 0x39 ? 0xFF10 + c - 0x30 : (c == 0x2D ? 0xFF0D : c)));
+
+bool _inserted(int cu) => cu == 0x2028 || cu == 0x3000 || cu == 0xFF0D || (cu >= 0xFF10 && cu <= 0xFF19);
+bool _hasInserted(String s) {
+  for (final cu in s.codeUnits) {
+    if (_inserted(cu)) return true;
+  }
+  return false;
+}
 
 /// A position in the drawn text [shown] -> the same position in the message text
 /// (the drawn text may have a line separator [bookBreak] or an indent put in).
@@ -406,7 +416,7 @@ void _segment(String text, int from, int to, bool lastIsEnd, double Function(int
   }
 
   // A paragraph number ("12" / "12.") stays on the line with the first word.
-  final numbered = from == 0 && count > 1 && RegExp(r'^\d{1,4}[.)]?$').hasMatch(text.substring(ws[0], we[0]));
+  final numbered = from == 0 && count > 1 && RegExp(r'^\d{1,4}(?:-\d{1,4})?[.)]?$').hasMatch(text.substring(ws[0], we[0]));
 
   final xs = List<double>.filled(count, 0), xe = List<double>.filled(count, 0);
   for (var k = 0; k < count; k++) {

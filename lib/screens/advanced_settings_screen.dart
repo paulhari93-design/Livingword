@@ -6,10 +6,13 @@ import '../theme/text_settings.dart';
 import '../data/library.dart';
 import '../services/volume_keys.dart';
 import '../data/local_files.dart';
+import '../data/audio.dart' show audioBackgroundError;
 import 'download_screen.dart';
+import 'audio_downloads_screen.dart';
 import 'profile_screen.dart';
 import '../l10n.dart';
 import '../data/reading_mode.dart';
+import '../services/backup.dart';
 
 /// ⋮ → Advanced settings.
 class AdvancedSettingsScreen extends StatelessWidget {
@@ -51,15 +54,16 @@ class AdvancedSettingsScreen extends StatelessWidget {
               }
             },
           ),
-          ValueListenableBuilder<bool>(
-            valueListenable: VolumeKeys.enabled,
-            builder: (context, on, _) => SwitchListTile(
+          // Only for book mode (pages): greyed out while reading by scrolling.
+          ListenableBuilder(
+            listenable: Listenable.merge([VolumeKeys.enabled, pageMode]),
+            builder: (context, _) => SwitchListTile(
               secondary: const Icon(Icons.volume_up_outlined),
               title: const Tr('ஒலி பொத்தான்களால் பக்கம் / Volume keys turn pages'),
               subtitle: const Tr('ஒலி குறை = அடுத்த பக்கம், ஒலி கூட்டு = முந்தைய பக்கம் (ஒரு கை வாசிப்பு)\n'
                   'Volume down = next page, volume up = previous page (one-hand reading)'),
-              value: on,
-              onChanged: VolumeKeys.setEnabled,
+              value: VolumeKeys.enabled.value,
+              onChanged: pageMode.value.on ? VolumeKeys.setEnabled : null,
             ),
           ),
           ValueListenableBuilder<AppProfile?>(
@@ -94,6 +98,47 @@ class AdvancedSettingsScreen extends StatelessWidget {
               )),
             ),
           ),
+          // Backup / restore: notes, highlights, bookmarks, reading history (no sign-in).
+          ListTile(
+            leading: const Icon(Icons.save_alt_rounded),
+            title: const Tr('பிரதியை சேமி / Save a backup'),
+            subtitle: const Tr('குறிப்புகள், வண்ணங்கள், புத்தகக்குறிகள், வாசிப்பு வரலாறு — ஒரு கோப்பாக. '
+                'Google Drive-ல் அல்லது புதிய போனில் வைத்துக்கொள்ளுங்கள் / '
+                'Notes, highlights, bookmarks, reading history — as one file. Keep it on Google Drive or a new phone'),
+            onTap: () => Backup.save(context),
+          ),
+          ListTile(
+            leading: const Icon(Icons.restore_rounded),
+            title: const Tr('சேமித்த பிரதியிலிருந்து மீட்டெடு / Restore from a backup'),
+            subtitle: const Tr('சேமித்த கோப்பைத் தேர்ந்தெடுக்கவும் / Choose the saved file'),
+            onTap: () => Backup.restore(context),
+          ),
+          // The recordings on the phone: download all (Tamil), free space by deleting.
+          // English tab → in English, the English recordings; Tamil → in Tamil, all.
+          ListTile(
+            leading: const Icon(Icons.download_for_offline_outlined),
+            title: const Tr('ஒலிப்பதிவு பதிவிறக்கங்கள் / Audio downloads'),
+            subtitle: const Tr('எல்லாவற்றையும் பதிவிறக்கு · இடத்தை விடுவிக்க நீக்கு / '
+                'Download all · delete to free space'),
+            onTap: () async {
+              final english = appProfile.englishOnly || messageLang.value == 'en';
+              final nav = Navigator.of(context);
+              Map<String, String> titles = {};
+              try {
+                final list = await Library.instance.catalog(lang: english ? 'en' : 'ta');
+                titles = {for (final m in list) m.code.toUpperCase(): m.title};
+              } catch (_) {}
+              nav.push(MaterialPageRoute(
+                  builder: (_) => AudioDownloadsScreen(english: english, titles: titles)));
+            },
+          ),
+          // Only when the audio cannot play on in the background (for finding out why).
+          if (audioBackgroundError != null)
+            ListTile(
+              leading: const Icon(Icons.warning_amber_rounded),
+              title: const Tr('பின்னணியில் ஒலி இயங்கவில்லை / Background audio is not working'),
+              subtitle: SelectableText(audioBackgroundError!),
+            ),
         ],
       ),
     );

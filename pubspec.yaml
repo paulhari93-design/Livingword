@@ -1,7 +1,7 @@
 name: livingword
 description: Tamil e-reader for translated messages.
 publish_to: 'none'
-version: 1.0.14+15
+version: 1.0.21+22
 
 environment:
   sdk: ">=3.4.0 <4.0.0"
@@ -9,29 +9,36 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
-  # Firebase: download messages/Bible and receive notifications ('any' = newest that fits).
-  firebase_core: any
-  cloud_firestore: any
-  firebase_messaging: any
-  path_provider: any
+  # Versions are fixed (not 'any'), so every build uses exactly the same libraries.
+  # To update one later, change the number here on purpose and test before releasing.
+  # Firebase: download messages/Bible, notifications, crash reports (one Firebase set: BoM 5.1.0).
+  firebase_core: 5.1.0
+  cloud_firestore: 7.1.0
+  firebase_messaging: 17.0.1
+  firebase_crashlytics: 6.0.1
+  path_provider: 2.1.6
   # Save as PDF (with highlights): pdf builds the file, flutter_file_dialog saves it.
-  pdf: any
-  flutter_file_dialog: any
+  pdf: 3.13.1
+  flutter_file_dialog: 3.3.3
   # App version in 'Feedback'.
-  package_info_plus: any
+  package_info_plus: 10.2.2
   # Share a quote as a picture.
-  share_plus: '>=11.0.0'
+  share_plus: 13.3.1
   # Instant search: SQLite with full-text search (FTS5), its own copy built into the app.
-  sqlite3: ^2.4.0
-  sqlite3_flutter_libs: ^0.5.20
+  sqlite3: 2.9.4
+  sqlite3_flutter_libs: 0.5.42
   # New app versions from Google Play: noticed and installed inside the app.
-  in_app_update: ^4.2.0
+  in_app_update: 4.2.5
+  # The audio player in the reader (VGR's recordings, downloaded when asked).
+  just_audio: 0.10.6
+  # …playing on in the background and on the lock screen.
+  just_audio_background: 0.0.1-beta.17
 
 dev_dependencies:
   flutter_test:
     sdk: flutter
-  flutter_lints: ^4.0.0
-  flutter_launcher_icons: ^0.14.3
+  flutter_lints: 4.0.0
+  flutter_launcher_icons: 0.14.4
 
 flutter:
   uses-material-design: true
@@ -42,6 +49,7 @@ flutter:
     - assets/messages_logo.jpg
     - assets/home_jesus.jpg
     - assets/home_jesus_sketch.jpg
+    - assets/audio_art.jpg
 
   # Reading fonts (Advanced settings → Text). All from Google Fonts, free (SIL Open Font License).
   fonts:

@@ -105,7 +105,15 @@ def parse_docx(docx_path):
         heading.insert(first, {"k": "title", "t": title})
 
     paragraphs = [TAMIL_START.sub(r"\1  ", p.text.strip()) for p in body_paras]
-    return code, title, paragraphs, heading
+    # A paragraph number on a line of its own ("1", then the text as the next paragraph):
+    # put it in front of its text ("1  text"), as everywhere else.
+    joined = []
+    for t in paragraphs:
+        if joined and re.fullmatch(r"\d{1,4}", joined[-1]) and not re.match(r"\d", t):
+            joined[-1] = f"{joined[-1]}  {t}"
+        else:
+            joined.append(t)
+    return code, title, joined, heading
 
 
 def convert(docx_path: str) -> None:

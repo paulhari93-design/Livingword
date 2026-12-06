@@ -73,6 +73,54 @@ def _join(a, b):
     return a + " " + b
 
 
+def _starts_soon(pages, pno, li, n):
+    """True when a line soon after line li of page pno starts with paragraph number n."""
+    seen = 0
+    for p in range(pno, min(pno + 3, len(pages))):
+        for k, (text, _x, _y) in enumerate(pages[p]):
+            if p == pno and k <= li:
+                continue
+            seen += 1
+            if seen > 120:
+                return False
+            if re.match(r"^%d\s+\S" % n, text):
+                return True
+    return False
+
+
+NO_FIRST_NUMBER = {"62-0318A"}
+
+
+def _caps(t):
+    letters = re.sub(r"[^A-Za-z]", "", t)
+    return len(letters) >= 3 and letters.upper() == letters and not re.match(r"^\d+\s", t)
+
+
+def _join_headings(paragraphs, title):
+    """A title inside the text (the second part of a message preached in two parts:
+    "THE SPOKEN WORD IS" / "THE OR IGINAL SEED 2") becomes one line, and a word the PDF
+    split ("OR IGINAL") is put together again when the title has that word."""
+    words = {w.upper() for w in re.findall(r"[A-Za-z]+", title)}
+    out = []
+    for t in paragraphs:
+        if out and _caps(t) and _caps(out[-1]) and len(out[-1]) + len(t) < 120:
+            out[-1] = out[-1] + " " + t
+        else:
+            out.append(t)
+    fixed = []
+    for t in out:
+        if _caps(t):
+            w = t.split(" ")
+            k = 0
+            while k < len(w) - 1:
+                if w[k].isalpha() and w[k + 1].isalpha() and w[k] not in words and (w[k] + w[k + 1]) in words:
+                    w[k:k + 2] = [w[k] + w[k + 1]]
+                k += 1
+            t = " ".join(w)
+        fixed.append(t)
+    return fixed
+
+
 def parse_vgr_pdf(path):
     src = Path(path)
     m = CODE_RE.match(src.stem)
@@ -161,10 +209,29 @@ def parse_vgr_pdf(path):
             spaced = prev_y is not None and (prev_y - y) > line_gap * 1.42 and indent > 6
             prev_y = y
             num = re.match(r"^(\d+)\s+(.*)$", text)
-            if num and int(num.group(1)) == expected and indent < 6:
+            # The number is printed in the middle of a line, after a Bible verse
+            # ("Paul, an apostle… 245 What is apostle?"): the verse ends the block before.
+            inline = None if num else re.match(
+                r"^(.*?[…”’\.\?!:;—])\s+(%d)\s+([A-Z“‘\"(\[].*)$" % expected, text)
+            if inline and len(inline.group(1)) < 200:
+                if spaced or indent > prev_indent + 4 or not current:
+                    flush()
+                    current = inline.group(1)
+                else:
+                    current = _join(current, inline.group(1))
                 flush()
-                current = f"{expected}  {num.group(2)}"
+                current = f"{expected}  {inline.group(3)}"
                 expected += 1
+            elif num and indent < 6 and expected <= int(num.group(1)) <= expected + 3 and (
+                    int(num.group(1)) == expected or (
+                        not _starts_soon(pages, pno, li, expected)
+                        and _starts_soon(pages, pno, li, int(num.group(1)) + 1))):
+                # (A number that was missed - printed oddly, or not at all - must not stop
+                # the rest: the next numbers are taken when the one after them follows.)
+                n = int(num.group(1))
+                flush()
+                current = f"{n}  {num.group(2)}"
+                expected = n + 1
             elif spaced or (indent > prev_indent + 4 and not (pno == 0 and li < 4 and not paragraphs)) or not current:
                 # A line that starts further right than the one above starts a new block
                 # (VGR's indented sub-paragraphs and Bible verses). On page 1 the big first
@@ -180,7 +247,11 @@ def parse_vgr_pdf(path):
     if not paragraphs:
         print(f"SKIPPED {src.name}: no text found.")
         return None
-    if not re.match(r"^\d+\s\s", paragraphs[0]):
+    paragraphs = _join_headings(paragraphs, file_title)
+    # The first paragraph has no number printed: it gets the one before the first printed
+    # number (paragraph 1, or e.g. 94 in a message that goes on from the one before).
+    # Not in the second part of 62-0318, cut out of one PDF: its 404 is the first part's.
+    if not re.match(r"^\d+\s\s", paragraphs[0]) and code not in NO_FIRST_NUMBER:
         paragraphs[0] = f"{first_number}  " + paragraphs[0]
 
     heading = [{"k": "title", "t": file_title}, {"k": "info", "t": code}]

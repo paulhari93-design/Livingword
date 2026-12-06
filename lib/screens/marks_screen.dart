@@ -108,6 +108,7 @@ class _BookmarksTab extends StatelessWidget {
           var list = snap.data;
           if (list == null) return const Center(child: CircularProgressIndicator());
           if (appProfile.englishOnly) list = list.where((b) => b.lang == 'en').toList();
+          if (appProfile.tamilOnly) list = list.where((b) => b.lang != 'en').toList();
           if (list.isEmpty) {
             return const Center(
               child: Padding(

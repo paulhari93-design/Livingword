@@ -1,0 +1,36 @@
+# LivingWord - automatic build check.
+# Every time save_to_github.bat sends changes to GitHub, GitHub builds the app on its own
+# computer and reports whether it works. A red X on GitHub (or an email) means: tell Claude.
+# Nothing secret is needed: no signing key, no google-services.json (a test build only).
+name: Build check
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch: # (a "Run workflow" button on GitHub, to try again by hand)
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Get the libraries (the versions fixed in pubspec.yaml / pubspec.lock)
+        run: flutter pub get
+
+      - name: Look for mistakes in the code (errors only stop the check)
+        run: flutter analyze --no-fatal-infos --no-fatal-warnings
+
+      - name: Build a test app
+        run: flutter build apk --debug

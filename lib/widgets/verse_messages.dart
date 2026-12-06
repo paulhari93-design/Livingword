@@ -199,9 +199,9 @@ class _Para extends StatelessWidget {
         String text = '';
         if (m != null && paragraph < m.paragraphs.length) {
           final p = m.paragraphs[paragraph];
-          final n = RegExp(r'^\s*(\d{1,4})').firstMatch(p);
+          final n = RegExp(r'^\s*(\d{1,4}(?:-\d{1,4})?)').firstMatch(p);
           if (n != null) number = n.group(1)!;
-          text = p.replaceFirst(RegExp(r'^\s*\d{1,4}[.\s]*'), '');
+          text = p.replaceFirst(RegExp(r'^\s*\d{1,4}(?:-\d{1,4})?[.\s]*'), '');
         }
         final place = PlaceStore.instance.of(info.code);
         return ListView(

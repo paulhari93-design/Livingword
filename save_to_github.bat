@@ -32,7 +32,7 @@ if not errorlevel 1 (
 
 echo.
 echo  Files being saved:
-git diff --cached --name-status
+git --no-pager diff --cached --name-status
 echo.
 set "MSG="
 set /p MSG=Describe this save (or just press Enter): 

@@ -292,25 +292,13 @@ class _MainMenuScreenState extends State<MainMenuScreen> {
 /// bottom right): red for Light, the skin tone of Christ in the picture for Dark, brown for Sepia, green for Calm green, blue
 /// for Night blue.
 /// Dark: the skin tone (light), so its text is a deep brown instead of white.
-({Color card, Color text}) _cardColors(ReadingTheme t) => (
-      card: _velvetColors(t)[2],
-      text: t == ReadingTheme.dark ? const Color(0xFF2E1607) : Colors.white,
-    );
+/// The same colours for other screens (e.g. the audio player's ▶ button).
+({Color card, Color text}) homeCardColors(ReadingTheme t) => _cardColors(t);
+LinearGradient homeCardVelvet(ReadingTheme t) => _velvet(t);
 
-List<Color> _velvetColors(ReadingTheme t) => switch (t) {
-      // The skin of Christ in the picture: lit forehead #F8D695, cheek #EAB773,
-      // temple #B3783F, into the shade of the face.
-      ReadingTheme.dark => const [
-          Color(0xFFF5CF8F), Color(0xFFE6B274), Color(0xFFC48647), Color(0xFF8E552B)],
-      ReadingTheme.light => const [
-          Color(0xFFA8361A), Color(0xFF8A2A14), Color(0xFF6E1F0E), Color(0xFF3E120C)],
-      ReadingTheme.sepia => const [
-          Color(0xFF9C6B3C), Color(0xFF80552D), Color(0xFF654020), Color(0xFF38220F)],
-      ReadingTheme.green => const [
-          Color(0xFF3E7D4A), Color(0xFF2F653A), Color(0xFF224D2B), Color(0xFF0F2A16)],
-      ReadingTheme.navy => const [
-          Color(0xFF3463A8), Color(0xFF274F8C), Color(0xFF1B3B6E), Color(0xFF0B1D3D)],
-    };
+({Color card, Color text}) _cardColors(ReadingTheme t) => (card: t.cardColor, text: t.cardTextColor);
+
+List<Color> _velvetColors(ReadingTheme t) => t.velvet;
 
 LinearGradient _velvet(ReadingTheme t) => LinearGradient(
       begin: const Alignment(-1, -1),

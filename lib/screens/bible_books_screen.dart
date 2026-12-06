@@ -7,11 +7,14 @@ import 'bible_mode_switch.dart';
 import 'bible_search_screen.dart';
 import 'bible_reader_screen.dart';
 import 'section_switch.dart';
+import '../data/prefs.dart';
 import '../data/profile.dart';
+import '../widgets/bible_picker.dart';
 import '../widgets/more_menu.dart';
 import '../l10n.dart';
 
-/// Tamil Bible: Old / New Testament book lists, with a book-name filter.
+/// Bible: Old / New Testament tabs, each with its books and the chosen book's chapters
+/// side by side, and a book-name filter.
 class BibleBooksScreen extends StatefulWidget {
   const BibleBooksScreen({super.key});
 
@@ -23,92 +26,60 @@ class _BibleBooksScreenState extends State<BibleBooksScreen> {
   List<BibleBookInfo> _books = [];
   String _query = '';
 
+  // The book and chapter read last (marked, and chosen first in its testament).
+  int? _lastBook;
+  int? _lastChapter;
+  bool _lastLoaded = false;
+
   @override
   void initState() {
     super.initState();
     BibleProgress.instance.load();
+    _loadLast();
     Bible.instance.books().then((b) {
       if (mounted) setState(() => _books = b);
     });
   }
 
-  void _openBook(BibleBookInfo book) {
-    if (book.chapterCount == 1) {
-      _openChapter(book, 1);
-      return;
-    }
-    Navigator.of(context).push(MaterialPageRoute(
-      builder: (_) => _ChapterGridScreen(book: book, onPick: (c) => _openChapter(book, c, replace: true)),
-    ));
+  Future<void> _loadLast() async {
+    final saved = await Prefs.instance.getString('last_bible');
+    final parts = (saved ?? '').split(':');
+    if (!mounted) return;
+    if (!_lastLoaded) setState(() => _lastLoaded = true);
+    if (parts.length != 2) return;
+    setState(() {
+      _lastBook = int.tryParse(parts[0]);
+      _lastChapter = int.tryParse(parts[1]);
+    });
   }
 
-  void _openChapter(BibleBookInfo book, int chapter, {bool replace = false}) {
-    final route = MaterialPageRoute(
+  Future<void> _openChapter(BibleBookInfo book, int chapter) async {
+    await Navigator.of(context).push(MaterialPageRoute(
       builder: (_) => BibleReaderScreen(book: book, initialChapter: chapter),
-    );
-    if (replace) {
-      Navigator.of(context).pushReplacement(route);
-    } else {
-      Navigator.of(context).push(route);
-    }
+    ));
+    _loadLast(); // the place read now is marked when coming back
   }
 
+  /// One testament: its books on the left, the chosen book's chapters on the right.
   Widget _list(bool oldTestament, BibleMode mode) {
     final english = mode == BibleMode.english;
     final items = _books.where((b) => b.isOldTestament == oldTestament && b.matches(_query)).toList();
     if (_books.isEmpty) return const Center(child: CircularProgressIndicator());
     if (items.isEmpty) return Center(child: Text(english ? 'No book found' : 'புத்தகம் கிடைக்கவில்லை'));
-    final theme = Theme.of(context);
-    return ListenableBuilder(
-      listenable: BibleProgress.instance,
-      builder: (context, _) => ListView.separated(
-      itemCount: items.length,
-      separatorBuilder: (_, __) => const Divider(height: 1),
-      itemBuilder: (_, i) {
-        final b = items[i];
-        final read = BibleProgress.instance.chaptersRead(b.number);
-        final label = Text(switch (mode) {
-          BibleMode.tamil => '${b.chapterCount} அதிகாரங்கள்',
-          BibleMode.english => '${b.chapterCount} chapters',
-          BibleMode.both => '${b.english} · ${b.chapterCount} அதிகாரங்கள் / chapters',
-        });
-        return ListTile(
-          leading: CircleAvatar(
-            backgroundColor: theme.colorScheme.primaryContainer,
-            child: Text('${b.number}', style: TextStyle(color: theme.colorScheme.onPrimaryContainer)),
-          ),
-          title: Text(english ? b.english : b.tamil, style: const TextStyle(fontSize: 18)),
-          // Under each book: a line with how many of its chapters are read.
-          subtitle: read == 0
-              ? label
-              : Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    label,
-                    const SizedBox(height: 6),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: LinearProgressIndicator(
-                            value: read / b.chapterCount,
-                            minHeight: 4,
-                            borderRadius: BorderRadius.circular(2),
-                            backgroundColor: theme.colorScheme.primary.withValues(alpha: 0.15),
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        Text('$read/${b.chapterCount}', style: theme.textTheme.labelSmall),
-                      ],
-                    ),
-                  ],
-                ),
-          trailing: read >= b.chapterCount
-              ? Icon(Icons.check_circle, color: theme.colorScheme.primary, size: 22)
-              : null,
-          onTap: () => _openBook(b),
-        );
-      },
-    ),
+    // Chosen first: the first book found by the name typed; else the book read last.
+    BibleBookInfo? last;
+    if (_query.trim().isEmpty) {
+      for (final b in items) {
+        if (b.number == _lastBook) last = b;
+      }
+    }
+    return BibleBooksChapters(
+      key: ValueKey('$oldTestament|$_query|$_lastBook|$_lastChapter'),
+      books: items,
+      book: last ?? items.first,
+      openBook: _lastBook,
+      chapter: _lastChapter,
+      onPick: _openChapter,
     );
   }
 
@@ -119,6 +90,9 @@ class _BibleBooksScreenState extends State<BibleBooksScreen> {
       builder: (context, mode, _) {
         final english = mode == BibleMode.english;
         return DefaultTabController(
+          // Opens on the testament of the book read last.
+          key: ValueKey(_lastLoaded),
+          initialIndex: (_lastBook ?? 1) >= 40 ? 1 : 0,
           length: 2,
           child: Scaffold(
             appBar: AppBar(
@@ -135,10 +109,10 @@ class _BibleBooksScreenState extends State<BibleBooksScreen> {
                 const MoreMenu(bible: true),
               ],
               bottom: PreferredSize(
-                preferredSize: Size.fromHeight(appProfile.englishOnly ? 48 : 104),
+                preferredSize: Size.fromHeight(appProfile.oneLanguage ? 48 : 104),
                 child: Column(
                   children: [
-                    if (!appProfile.englishOnly) const BibleModeSwitch(),
+                    if (!appProfile.oneLanguage) const BibleModeSwitch(),
                     TabBar(
                       tabs: [
                         Tab(text: english ? 'Old Testament' : 'பழைய ஏற்பாடு'),
@@ -171,48 +145,6 @@ class _BibleBooksScreenState extends State<BibleBooksScreen> {
           ),
         );
       },
-    );
-  }
-}
-
-/// Grid of chapter numbers for a book.
-class _ChapterGridScreen extends StatelessWidget {
-  const _ChapterGridScreen({required this.book, required this.onPick});
-  final BibleBookInfo book;
-  final ValueChanged<int> onPick;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return Scaffold(
-      appBar: AppBar(title: Text(book.tamil)),
-      body: GridView.builder(
-        padding: const EdgeInsets.all(16),
-        gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-          maxCrossAxisExtent: 72,
-          mainAxisSpacing: 10,
-          crossAxisSpacing: 10,
-        ),
-        itemCount: book.chapterCount,
-        itemBuilder: (_, i) => Material(
-          color: theme.colorScheme.secondaryContainer,
-          borderRadius: BorderRadius.circular(12),
-          clipBehavior: Clip.antiAlias,
-          child: InkWell(
-            onTap: () => onPick(i + 1),
-            child: Stack(
-              children: [
-                Center(
-                  child: Text('${i + 1}',
-                      style: TextStyle(fontSize: 18, color: theme.colorScheme.onSecondaryContainer)),
-                ),
-                // How far this chapter is read.
-                Positioned(left: 8, right: 8, bottom: 7, child: ChapterProgressLine(book.number, i + 1)),
-              ],
-            ),
-          ),
-        ),
-      ),
     );
   }
 }

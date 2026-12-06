@@ -312,13 +312,19 @@ class SearchDb {
     return await _worker.call<List<WordHit>>('words', [_paths[key]!, p.first, limit]) ?? const [];
   }
 
-  /// Verses that have [typed]: (book, chapter, verse), in Bible order.
+  /// Verses that have [typed]: (book, chapter, verse), in Bible order. With [book]: only in
+  /// that book ([chapter] too: only in that chapter).
   Future<List<(int, int, int)>> bibleSearch(String lang, String typed,
-      {bool prefix = true, bool allWords = false, int limit = 2000}) async {
+      {bool prefix = true, bool allWords = false, int limit = 2000, int? book, int? chapter}) async {
     final key = _b(lang);
     final m = _match(typed, prefix: prefix, allWords: allWords);
     if (!_has(key) || m == null) return const [];
-    return await _worker.call<List<(int, int, int)>>('verses', [_paths[key]!, m, limit]) ?? const [];
+    // A verse's row number is book * 1000000 + chapter * 1000 + verse.
+    final from = book == null ? null : book * 1000000 + (chapter ?? 0) * 1000;
+    final to = from == null ? null : from + (chapter == null ? 999999 : 999);
+    return await _worker.call<List<(int, int, int)>>(
+            'verses', [_paths[key]!, m, limit, if (from != null) ...[from, to]]) ??
+        const [];
   }
 }
 
@@ -465,7 +471,10 @@ void _workerMain(SendPort out) {
       {
         final d = db(args[0] as String);
         if (d == null) return const <(int, int, int)>[];
-        final rows = d.select('SELECT rowid AS r FROM p WHERE p MATCH ? ORDER BY rowid LIMIT ?', [args[1], args[2]]);
+        final rows = args.length > 3
+            ? d.select('SELECT rowid AS r FROM p WHERE p MATCH ? AND rowid BETWEEN ? AND ? ORDER BY rowid LIMIT ?',
+                [args[1], args[3], args[4], args[2]])
+            : d.select('SELECT rowid AS r FROM p WHERE p MATCH ? ORDER BY rowid LIMIT ?', [args[1], args[2]]);
         return [
           for (final r in rows)
             ((r['r'] as int) ~/ 1000000, ((r['r'] as int) ~/ 1000) % 1000, (r['r'] as int) % 1000),

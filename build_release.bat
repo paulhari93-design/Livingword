@@ -39,7 +39,11 @@ echo.
 echo Building the Google Play file (takes a few minutes)...
 call flutter pub get
 call dart run flutter_launcher_icons
-call flutter build appbundle --release
+rem The names inside the code are scrambled (--obfuscate); the key to read crash reports
+rem is kept per version in livingword_keys\symbols and sent to Firebase after the build.
+for /f "tokens=2" %%v in ('findstr /b /c:"version:" pubspec.yaml') do set "VER=%%v"
+set "SYMDIR=%KEYDIR%\symbols\%VER%"
+call flutter build appbundle --release --obfuscate --split-debug-info="%SYMDIR%"
 if errorlevel 1 (
   echo.
   echo Build failed. Send a screenshot of this window to Claude.
@@ -47,6 +51,8 @@ if errorlevel 1 (
   exit /b
 )
 copy /y "build\app\outputs\bundle\release\app-release.aab" "LivingWord-release.aab" >nul
+echo.
+call upload_crash_symbols.bat "%SYMDIR%" nopause
 echo.
 echo Done! Upload LivingWord-release.aab in the Google Play Console.
 echo (For every new upload, first raise the number after + in pubspec.yaml "version:", e.g. 1.0.0+2)

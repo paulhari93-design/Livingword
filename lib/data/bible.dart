@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'local_files.dart';
 import 'prefs.dart';
 import 'profile.dart';
+import 'tamil_roman.dart';
 
 /// One book of the Bible, as listed in bible/books.json.
 class BibleBookInfo {
@@ -35,7 +36,7 @@ class BibleBookInfo {
   bool matches(String query) {
     final q = query.trim().toLowerCase();
     if (q.isEmpty) return true;
-    return tamil.contains(q) || english.toLowerCase().contains(q);
+    return tamil.contains(q) || english.toLowerCase().contains(q) || romanMatch(tamil, q);
   }
 }
 
@@ -56,7 +57,9 @@ class BibleModeController extends ValueNotifier<BibleMode> {
 
   /// English only: always the English Bible (KJV), whatever was chosen before.
   @override
-  BibleMode get value => appProfile.englishOnly ? BibleMode.english : super.value;
+  BibleMode get value => appProfile.englishOnly
+      ? BibleMode.english
+      : (appProfile.tamilOnly ? BibleMode.tamil : super.value); // Tamil only: always the Tamil Bible
 
   Future<void> _load() async {
     try {

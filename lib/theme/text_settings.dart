@@ -141,31 +141,63 @@ class TextSettingsController extends ValueNotifier<TextSettings> {
 
   static const double minSize = 12, maxSize = 24;
 
+  // Size, line spacing and left / both-sides lining-up are kept for each way of reading:
+  // English / Tamil, scrolling / book mode (and the Bible); fonts and colour are shared.
+  String _lang = 'ta';
+  bool _book = false;
+  String get _k => '${_book ? 'book_' : ''}$_lang';
+
+  /// The settings a way of reading starts with:
+  ///   scrolling — English 18, Tamil 20, lined up on the left, normal spacing;
+  ///   book mode — English 18, Tamil 15, both sides straight, compact spacing.
+  static TextSettings defaultsFor(String lang, bool book) => TextSettings(
+        size: lang == 'en' ? 18 : (lang == 'bible' ? 20 : (book ? 15 : 20)),
+        justify: book,
+        lineHeight: book ? lineSpacings[0] : 1.6,
+      );
+
   Future<void> load() async {
     final p = Prefs.instance;
+    final d = defaultsFor(_lang, _book);
     value = TextSettings(
-      size: ((await p.getDouble('${prefix}font_size')) ?? 20).clamp(minSize, maxSize).toDouble(),
+      size: ((await p.getDouble('${prefix}font_size_$_k')) ?? d.size).clamp(minSize, maxSize).toDouble(),
       tamilFont: (await p.getString('${prefix}font_ta')) ?? 'system',
       englishFont: (await p.getString('${prefix}font_en')) ?? 'system',
       color: (await p.getString('${prefix}font_color')) ?? 'theme',
-      lineHeight: (await p.getDouble('${prefix}line_height')) ?? 1.6,
-      justify: (await p.getBool('${prefix}justify')) ?? false,
+      lineHeight: (await p.getDouble('${prefix}line_height_$_k')) ?? d.lineHeight,
+      justify: (await p.getBool('${prefix}justify_$_k')) ?? d.justify,
     );
+  }
+
+  /// A reader came on screen: use the settings of its language ('en', 'ta' or 'bible')
+  /// and way of reading (book mode or scrolling).
+  Future<void> select(String lang, bool book) async {
+    if (lang == _lang && book == _book) return;
+    _lang = lang;
+    _book = book;
+    final k = _k;
+    final p = Prefs.instance;
+    final d = defaultsFor(lang, book);
+    final size = ((await p.getDouble('${prefix}font_size_$_k')) ?? d.size).clamp(minSize, maxSize).toDouble();
+    final lh = (await p.getDouble('${prefix}line_height_$_k')) ?? d.lineHeight;
+    final j = (await p.getBool('${prefix}justify_$_k')) ?? d.justify;
+    if (k != _k) return; // another reader came meanwhile
+    value = value.copyWith(size: size, lineHeight: lh, justify: j);
   }
 
   void setLineHeight(double h) {
     value = value.copyWith(lineHeight: h);
-    Prefs.instance.set('${prefix}line_height', h);
+    Prefs.instance.set('${prefix}line_height_$_k', h);
   }
 
   void setJustify(bool on) {
     value = value.copyWith(justify: on);
-    Prefs.instance.set('${prefix}justify', on);
+    Prefs.instance.set('${prefix}justify_$_k', on);
   }
 
   void setSize(double size, {bool save = true}) {
     value = value.copyWith(size: size.clamp(minSize, maxSize).toDouble());
-    if (save) Prefs.instance.set('${prefix}font_size', value.size);
+    if (save) Prefs.instance.set('${prefix}font_size_$_k', value.size);
   }
 
   void setTamilFont(String id) {
@@ -180,13 +212,13 @@ class TextSettingsController extends ValueNotifier<TextSettings> {
 
   /// Back to the default size, fonts and colour.
   void reset() {
-    value = const TextSettings();
-    Prefs.instance.set('${prefix}font_size', value.size);
+    value = defaultsFor(_lang, _book);
+    Prefs.instance.set('${prefix}font_size_$_k', value.size);
     Prefs.instance.set('${prefix}font_ta', value.tamilFont);
     Prefs.instance.set('${prefix}font_en', value.englishFont);
     Prefs.instance.set('${prefix}font_color', value.color);
-    Prefs.instance.set('${prefix}line_height', value.lineHeight);
-    Prefs.instance.set('${prefix}justify', value.justify);
+    Prefs.instance.set('${prefix}line_height_$_k', value.lineHeight);
+    Prefs.instance.set('${prefix}justify_$_k', value.justify);
   }
 
   void setColor(String id) {
@@ -215,7 +247,7 @@ final readingPreview = ValueNotifier<({String? ta, String? en})>((ta: null, en: 
 void setReadingPreview({String? ta, String? en}) {
   String? cut(String? t) {
     if (t == null) return null;
-    final x = t.replaceFirst(RegExp(r'^\d{1,3}[.\s]\s*'), '').trim();
+    final x = t.replaceFirst(RegExp(r'^\d{1,3}(?:-\d{1,3})?[.\s]\s*'), '').trim();
     return x.length > 260 ? '${x.substring(0, 260)}…' : x;
   }
 

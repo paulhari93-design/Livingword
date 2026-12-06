@@ -139,33 +139,92 @@ class Finder:
         return refs
 
 
-def build(finder: Finder, books: dict, quotes=None) -> dict:
+def build(finder: Finder, books: dict, quotes=None, hub=None, lang="en", en_books=None) -> dict:
     """books: code -> {"json"}. Returns {book: {"ch:v": [[code, paragraph], ...]}}.
-    quotes: a QuoteFinder (English), to add the verses quoted without a reference."""
+    quotes: bible_quotes.BibleQuotes, the verses quoted without a reference (found in the
+    English text; Tamil gets them through the English paragraph it is matched to).
+    hub: MessageHub's links (messagehub_links.HubLinks): the verses each paragraph speaks
+    of, also without a reference. For Tamil, through the English message (en_books)."""
     out = {}
+    en_upper = {c.upper(): b for c, b in (en_books or {}).items()}
+
+    from spoken_refs import Spoken
+    spoken = Spoken(finder)
+
+    def english_links(code, en_paragraphs):
+        """{English paragraph: verses} from MessageHub and from the quotes found here."""
+        links = {}
+        if hub is not None and code in hub:
+            try:
+                for i, vs in hub.english(code, en_paragraphs).items():
+                    links.setdefault(i, set()).update(vs)
+            except Exception as e:  # never stop a publish for this
+                print(f"  (MessageHub links of {code} skipped: {e})")
+        if quotes is not None:
+            from bible_quotes import near
+            short = {}
+            for i, text in enumerate(en_paragraphs):
+                clear, maybe = quotes.find_both(text)
+                if clear:
+                    links.setdefault(i, set()).update(clear)
+                if maybe:
+                    short[i] = maybe
+                # (references too: they tell which chapter he is in)
+                for book, ch, v, last in finder.find(text):
+                    links.setdefault(i, set()).update((book, ch, x) for x in range(v, last + 1))
+            # Spoken references ("Acts the 2nd chapter, the 37th verse"); a chapter he
+            # names also tells near() which chapter the short quotes around it are from.
+            try:
+                verses, chapters = spoken.find(en_paragraphs)
+                for i, vs in verses.items():
+                    links.setdefault(i, set()).update(vs)
+                for i, cs in chapters.items():
+                    links.setdefault(i, set()).update((b, c, 0) for b, c in cs)
+            except Exception as e:  # never stop a publish for this
+                print(f"  (spoken references of {code} skipped: {e})")
+            links = near(links, short)
+            links = {i: {x for x in vs if x[2]} for i, vs in links.items()}
+            links = {i: vs for i, vs in links.items() if vs}
+        return links
+
     for code in sorted(books):
-        paragraphs = json.loads(books[code]["json"]).get("paragraphs", [])
+        data = json.loads(books[code]["json"])
+        paragraphs = data.get("paragraphs", [])
+        linked = {}
+        if lang == "en":
+            linked = english_links(code, paragraphs)
+        elif code.upper() in en_upper and data.get("align"):
+            # Tamil: the verses of the English paragraph each Tamil one is matched to.
+            en_p = json.loads(en_upper[code.upper()]["json"]).get("paragraphs", [])
+            en_links = english_links(code, en_p)
+            for t, e in enumerate(data["align"]):
+                if e in en_links:
+                    linked[t] = set(en_links[e])
         for i, text in enumerate(paragraphs):
             seen = set()
             for book, ch, v, last in finder.find(text):
                 for verse in range(v, last + 1):
                     seen.add((book, ch, verse))
-            if quotes:
-                seen |= quotes.find(text)
+            seen |= linked.get(i, set())
             for book, ch, verse in sorted(seen):
                 out.setdefault(book, {}).setdefault(f"{ch}:{verse}", []).append([code, i])
     return out
 
 
-def sync_verse_refs(db, lang: str, books: dict, bible_folder: Path, dry_run: bool):
+def sync_verse_refs(db, lang: str, books: dict, bible_folder: Path, dry_run: bool, hub=None,
+                    en_books=None):
     """Uploads the books of the Bible whose list of quoting messages changed."""
     label = "Tamil" if lang == "ta" else "English"
     if not books:
         return
     finder = Finder(bible_folder)
-    # Only where the message says the book, chapter and verse (e.g. "Hebrews 13:8").
-    # (Matching quotes without a reference was tried and turned off: too many wrong links.)
-    refs = build(finder, books, QuoteFinder(bible_folder) if USE_QUOTES and lang == "en" else None)
+    # Where the message says the book, chapter and verse (e.g. "Hebrews 13:8").
+    # Also the verses quoted without a reference: MessageHub's links (hub), and the quotes
+    # found here by their words (bible_quotes.py, only the clear ones).
+    from bible_quotes import BibleQuotes
+    if not hasattr(sync_verse_refs, "_quotes"):
+        sync_verse_refs._quotes = BibleQuotes(bible_folder)
+    refs = build(finder, books, sync_verse_refs._quotes, hub=hub, lang=lang, en_books=en_books)
     meta_ref = db.document(f"catalog/verse_refs_{lang}")
     snap = meta_ref.get()
     old = (snap.to_dict() or {}) if snap.exists else {}

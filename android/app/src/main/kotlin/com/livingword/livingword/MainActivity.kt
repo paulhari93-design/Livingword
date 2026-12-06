@@ -3,7 +3,7 @@ package com.livingword.livingword
 import android.content.Context
 import android.media.AudioManager
 import android.view.KeyEvent
-import io.flutter.embedding.android.FlutterActivity
+import com.ryanheise.audioservice.AudioServiceActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 
@@ -11,8 +11,11 @@ import io.flutter.plugin.common.MethodChannel
  * Volume keys turn pages while a message is open (if the reader allows it).
  * The app tells us when to catch them ("enable"); each press is sent to the app ("key"),
  * and if the app does not use it, the volume changes as usual.
+ *
+ * AudioServiceActivity (a FlutterActivity): the audio player keeps playing in the
+ * background and on the lock screen.
  */
-class MainActivity : FlutterActivity() {
+class MainActivity : AudioServiceActivity() {
     private var channel: MethodChannel? = null
     private var catchVolumeKeys = false
 

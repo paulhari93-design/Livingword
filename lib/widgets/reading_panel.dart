@@ -2,20 +2,46 @@ import 'package:flutter/material.dart';
 
 import '../data/profile.dart';
 import '../data/reading_mode.dart';
+import '../theme/night_mode.dart';
 import '../theme/reading_theme.dart';
 import '../theme/text_settings.dart';
 
-/// The "Aa" button in the reader: a panel from the bottom with Font and Layout (like
-/// Kindle). Every choice shows at once on the message behind it.
+/// Text & background: a small card at the bottom right with Font and Layout, so the
+/// message stays in view. Every choice shows at once on the message behind it; a tap
+/// outside the card closes it.
 Future<void> showReadingPanel(BuildContext context, {required String lang}) {
   final text = TextSettingsController.of(context);
   final theme = ThemeController.of(context);
-  return showModalBottomSheet<void>(
+  return showGeneralDialog<void>(
     context: context,
-    barrierColor: Colors.transparent, // the message stays visible above the panel
-    isScrollControlled: true,
-    showDragHandle: true,
-    builder: (_) => _ReadingPanel(text: text, theme: theme, lang: lang),
+    barrierDismissible: true,
+    barrierLabel: 'Close',
+    barrierColor: Colors.transparent, // the message stays fully visible
+    transitionDuration: const Duration(milliseconds: 180),
+    pageBuilder: (ctx, _, __) {
+      final size = MediaQuery.sizeOf(ctx);
+      final pad = MediaQuery.paddingOf(ctx);
+      return Align(
+        alignment: Alignment.bottomRight,
+        child: Padding(
+          padding: EdgeInsets.fromLTRB(12, 12, 12, 12 + pad.bottom),
+          child: Material(
+            elevation: 10,
+            borderRadius: BorderRadius.circular(16),
+            clipBehavior: Clip.antiAlias,
+            child: SizedBox(
+              width: size.width < 420 ? size.width * 0.82 : 340,
+              height: size.height * 0.34,
+              child: _ReadingPanel(text: text, theme: theme, lang: lang),
+            ),
+          ),
+        ),
+      );
+    },
+    transitionBuilder: (_, anim, __, child) => FadeTransition(
+      opacity: anim,
+      child: ScaleTransition(alignment: Alignment.bottomRight, scale: Tween(begin: 0.9, end: 1.0).animate(anim), child: child),
+    ),
   );
 }
 
@@ -30,11 +56,9 @@ class _ReadingPanel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final height = MediaQuery.sizeOf(context).height * 0.46;
     return DefaultTabController(
       length: 2,
-      child: SizedBox(
-        height: height,
+      child: SizedBox.expand(
         child: Column(
           children: [
             TabBar(tabs: [
@@ -43,7 +67,7 @@ class _ReadingPanel extends StatelessWidget {
             ]),
             Expanded(
               child: ListenableBuilder(
-                listenable: Listenable.merge([text, theme, pageMode]),
+                listenable: Listenable.merge([text, theme, pageMode, nightMode]),
                 builder: (context, _) => TabBarView(children: [_font(context), _layout(context)]),
               ),
             ),
@@ -54,7 +78,7 @@ class _ReadingPanel extends StatelessWidget {
   }
 
   Widget _label(BuildContext context, String s) => Padding(
-        padding: const EdgeInsets.only(top: 14, bottom: 8),
+        padding: const EdgeInsets.only(top: 10, bottom: 6),
         child: Text(s, style: Theme.of(context).textTheme.labelLarge),
       );
 
@@ -66,10 +90,10 @@ class _ReadingPanel extends StatelessWidget {
     final chosen = lang == 'en' ? t.englishFont : t.tamilFont;
     final sample = lang == 'en' ? 'Aa' : 'அஆ';
     return ListView(
-      padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
+      padding: const EdgeInsets.fromLTRB(12, 8, 12, 16),
       children: [
         SizedBox(
-          height: 86,
+          height: 72,
           child: ListView.separated(
             scrollDirection: Axis.horizontal,
             itemCount: fonts.length,
@@ -81,8 +105,8 @@ class _ReadingPanel extends StatelessWidget {
                 borderRadius: BorderRadius.circular(10),
                 onTap: () => lang == 'en' ? text.setEnglishFont(f.id) : text.setTamilFont(f.id),
                 child: Container(
-                  width: 88,
-                  padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 4),
+                  width: 72,
+                  padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 4),
                   decoration: BoxDecoration(
                     borderRadius: BorderRadius.circular(10),
                     border: Border.all(color: on ? scheme.primary : scheme.outlineVariant, width: on ? 2.5 : 1),
@@ -90,13 +114,21 @@ class _ReadingPanel extends StatelessWidget {
                   child: Column(
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: [
-                      Text(sample,
-                          style: TextStyle(
-                              fontFamily: f.family,
-                              fontStyle: f.italic ? FontStyle.italic : null,
-                              fontSize: 26,
-                              color: on ? scheme.primary : null)),
-                      const SizedBox(height: 4),
+                      // Some fonts are very tall (their letters reach far above and below):
+                      // the sample shrinks to fit the tile, so the name always shows under it.
+                      Expanded(
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Text(sample,
+                              style: TextStyle(
+                                  fontFamily: f.family,
+                                  fontStyle: f.italic ? FontStyle.italic : null,
+                                  fontSize: 22,
+                                  height: 1.15,
+                                  color: on ? scheme.primary : null)),
+                        ),
+                      ),
+                      const SizedBox(height: 2),
                       Text(f.label.split(' / ').last.split(' · ').first,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
@@ -137,15 +169,15 @@ class _ReadingPanel extends StatelessWidget {
         ),
         _label(context, _say('எழுத்து நிறம்', 'Text colour')),
         Wrap(
-          spacing: 14,
+          spacing: 10,
           children: [
             for (final c in textColors)
               InkWell(
                 customBorder: const CircleBorder(),
                 onTap: () => text.setColor(c.id),
                 child: Container(
-                  width: 40,
-                  height: 40,
+                  width: 34,
+                  height: 34,
                   alignment: Alignment.center,
                   decoration: BoxDecoration(
                     shape: BoxShape.circle,
@@ -180,19 +212,19 @@ class _ReadingPanel extends StatelessWidget {
           onSelectionChanged: (s) => onPick(s.first),
         );
     return ListView(
-      padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
+      padding: const EdgeInsets.fromLTRB(12, 0, 12, 16),
       children: [
         _label(context, _say('பக்க நிறம்', 'Page colour')),
         Wrap(
-          spacing: 14,
+          spacing: 10,
           children: [
             for (final th in ReadingTheme.values)
               InkWell(
                 customBorder: const CircleBorder(),
                 onTap: () => theme.set(th),
                 child: Container(
-                  width: 40,
-                  height: 40,
+                  width: 34,
+                  height: 34,
                   alignment: Alignment.center,
                   decoration: BoxDecoration(
                     color: th.background,
@@ -206,6 +238,14 @@ class _ReadingPanel extends StatelessWidget {
                 ),
               ),
           ],
+        ),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          secondary: const Icon(Icons.nightlight_round),
+          title: Text(_say('இரவு முறை', 'Night mode')),
+          subtitle: Text(_say('இரவில் கண்களுக்கு இதமான மிதமான ஒளி', 'A warm, softer light for the eyes at night')),
+          value: nightMode.value,
+          onChanged: nightMode.set,
         ),
         _label(context, _say('வரி இடைவெளி', 'Line spacing')),
         seg<double>([
@@ -221,7 +261,7 @@ class _ReadingPanel extends StatelessWidget {
         const SizedBox(height: 8),
         SwitchListTile(
           contentPadding: EdgeInsets.zero,
-          title: Text(_say('பக்கம் திருப்புதல்', 'Page turning')),
+          title: Text(_say('புத்தக முறை', 'Book mode')),
           subtitle: Text(_say('அணைத்தால்: உருட்டி வாசித்தல்', 'Off: scrolling')),
           value: pm.on,
           onChanged: setPageTurning,

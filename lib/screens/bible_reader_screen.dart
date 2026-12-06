@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/gestures.dart';
@@ -21,6 +22,7 @@ import 'bible_search_screen.dart';
 import 'bible_books_screen.dart' show ChapterProgressLine;
 import '../data/bookmarks.dart';
 import '../services/share_quote.dart';
+import 'main_menu_screen.dart' show homeCardColors, homeCardVelvet;
 import 'notes_screen.dart';
 import 'read_along.dart';
 import 'section_switch.dart';
@@ -28,6 +30,7 @@ import 'split_app_screen.dart';
 import '../data/profile.dart';
 import '../data/reading_mode.dart';
 import '../data/verse_refs.dart';
+import '../widgets/bible_picker.dart';
 import '../widgets/book_justify.dart';
 import '../widgets/page_reader.dart';
 import '../widgets/reading_panel.dart';
@@ -37,29 +40,50 @@ import '../l10n.dart';
 
 /// Reads one book of the Bible in Tamil, English (KJV), or both.
 /// Swipe left/right (or use the arrows) to change chapter.
-/// The 🔗 after a verse that the messages quote: tap it for those message paragraphs.
-List<TextSpan> verseLinkSpans(TapGestureRecognizer tap, Color color, double size) => [
-      const TextSpan(text: '  '),
-      TextSpan(
-        text: String.fromCharCode(Icons.link.codePoint),
-        recognizer: tap,
-        style: TextStyle(
-          fontFamily: Icons.link.fontFamily,
-          package: Icons.link.fontPackage,
-          color: color,
-          fontSize: size,
-          fontStyle: FontStyle.normal,
-          fontWeight: FontWeight.normal,
-          backgroundColor: Colors.transparent,
-        ),
+/// After a verse that the messages speak of: 🔗 and how many message paragraphs do,
+/// together on one line ("🔗37", never broken between them), in the verse-number colour.
+/// Tap it for those paragraphs. The tap area is wider than the mark (spaces on both sides
+/// belong to it), so it is easy to hit.
+List<TextSpan> verseLinkSpans(TapGestureRecognizer tap, Color color, double size, int count) {
+  final small = size * 0.72;
+  const glue = '\u2060'; // (no line break between the 🔗 and the number)
+  return [
+    TextSpan(text: '\u2002', recognizer: tap),
+    TextSpan(
+      text: String.fromCharCode(Icons.link.codePoint),
+      recognizer: tap,
+      style: TextStyle(
+        fontFamily: Icons.link.fontFamily,
+        package: Icons.link.fontPackage,
+        color: color,
+        fontSize: small * 1.2,
+        fontStyle: FontStyle.normal,
+        fontWeight: FontWeight.normal,
+        decoration: TextDecoration.none,
       ),
-    ];
+    ),
+    TextSpan(
+      text: '$glue$count',
+      recognizer: tap,
+      style: TextStyle(
+        color: color,
+        fontSize: small,
+        fontStyle: FontStyle.normal,
+        fontWeight: FontWeight.w600,
+        decoration: TextDecoration.none,
+        fontFeatures: const [FontFeature.tabularFigures()],
+      ),
+    ),
+    TextSpan(text: '\u2003', recognizer: tap),
+  ];
+}
 
-/// The 🔗 after verses (turned off: the verse's "Messages" button shows the same).
-const _verseLinks = false;
+/// The 🔗 after each verse that the messages speak of (tap it for those paragraphs).
+const _verseLinks = true;
 
-/// The languages whose messages are looked in for a verse's 🔗.
-List<String> get _linkLangs => appProfile.englishOnly ? const ['en'] : const ['en', 'ta'];
+/// The languages whose messages are counted for a verse (the list opens in the first).
+List<String> _linkLangs(bool english) =>
+    appProfile.englishOnly ? const ['en'] : (english ? const ['en', 'ta'] : const ['ta', 'en']);
 
 class BibleReaderScreen extends StatefulWidget {
   final BibleBookInfo book;
@@ -140,6 +164,7 @@ class _BibleReaderScreenState extends State<BibleReaderScreen> {
     if (!mounted) return;
     setState(() {});
     _loadTexts();
+    _loadQuoted(); // (the counts are of the language the Bible is shown in)
   }
 
   Future<void> _loadTexts() async {
@@ -179,6 +204,8 @@ class _BibleReaderScreenState extends State<BibleReaderScreen> {
     }
     _pages.dispose();
     _flipView?.dispose();
+    _sysTimer?.cancel();
+    _hideN.dispose();
     if (_systemBarsHidden) SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     super.dispose();
   }
@@ -202,6 +229,7 @@ class _BibleReaderScreenState extends State<BibleReaderScreen> {
       _ts = c;
       c.addListener(_textChanged);
       _fontSize = c.value.size;
+      c.select('bible', false); // the Bible keeps its own text size
     }
   }
 
@@ -269,164 +297,21 @@ class _BibleReaderScreenState extends State<BibleReaderScreen> {
         BibleMode.both => '${widget.book.tamil} · ${widget.book.english}',
       };
 
-  /// The books of the Bible in a list that scrolls up and down; the open one is marked.
-  Future<void> _pickBook() async {
-    final books = await Bible.instance.books();
-    if (!mounted || books.isEmpty) return;
-    String name(BibleBookInfo b) => switch (_mode) {
-          BibleMode.tamil => b.tamil,
-          BibleMode.english => b.english,
-          BibleMode.both => '${b.tamil} · ${b.english}',
-        };
-    final en = _mode == BibleMode.english;
-    const rowH = 48.0, headH = 40.0;
-    final at = books.indexWhere((b) => b.number == widget.book.number);
-    // Start with the open book near the top (the New Testament has its own heading).
-    final offset = math.max(0.0, at * rowH + (at >= 39 ? headH : 0) - 2 * rowH);
-    // ☰ A side bar from the left (like the chapters of a book in the messages): the 66
-    // books, the open one marked; tap one to open it.
-    final scroll = ScrollController(initialScrollOffset: offset);
-    var otOpen = true, ntOpen = true;
-    final picked = await showGeneralDialog<BibleBookInfo>(
-      context: context,
-      barrierDismissible: true,
-      barrierLabel: en ? 'Books' : 'புத்தகங்கள்',
-      barrierColor: Colors.black45,
-      transitionDuration: const Duration(milliseconds: 220),
-      transitionBuilder: (ctx, anim, _, child) => SlideTransition(
-        position: Tween(begin: const Offset(-1, 0), end: Offset.zero)
-            .animate(CurvedAnimation(parent: anim, curve: Curves.easeOutCubic)),
-        child: child,
-      ),
-      pageBuilder: (ctx, _, __) {
-        final theme = Theme.of(ctx);
-        final width = math.min(MediaQuery.sizeOf(ctx).width * 0.86, 420.0);
-        return Align(
-          alignment: Alignment.centerLeft,
-          child: Material(
-            color: theme.colorScheme.surface,
-            elevation: 12,
-            child: SizedBox(
-              width: width,
-              height: double.infinity,
-              child: SafeArea(
-                // Each testament folds with the arrow beside its name.
-                child: StatefulBuilder(builder: (ctx, setPanel) {
-                  Widget head(String t, bool open, VoidCallback onTap) => SizedBox(
-                        height: headH,
-                        child: InkWell(
-                          onTap: onTap,
-                          child: Padding(
-                            padding: const EdgeInsets.only(left: 16, right: 12),
-                            child: Row(
-                              children: [
-                                Expanded(
-                                  child: Text(t,
-                                      style: theme.textTheme.titleSmall?.copyWith(
-                                          fontWeight: FontWeight.w800, color: theme.colorScheme.primary)),
-                                ),
-                                AnimatedRotation(
-                                  turns: open ? 0 : -0.25,
-                                  duration: const Duration(milliseconds: 180),
-                                  child: Icon(Icons.keyboard_arrow_down, color: theme.colorScheme.primary),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                      );
-                  Widget row(BibleBookInfo b) => SizedBox(
-                        height: rowH,
-                        child: Material(
-                          color: b.number == widget.book.number
-                              ? theme.colorScheme.primaryContainer.withValues(alpha: 0.6)
-                              : Colors.transparent,
-                          child: InkWell(
-                            onTap: () => Navigator.of(ctx).pop(b),
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(horizontal: 28),
-                              child: Row(
-                                children: [
-                                  Expanded(
-                                    child: Text(name(b),
-                                        overflow: TextOverflow.ellipsis,
-                                        style: b.number == widget.book.number
-                                            ? theme.textTheme.bodyLarge?.copyWith(fontWeight: FontWeight.w700)
-                                            : theme.textTheme.bodyLarge),
-                                  ),
-                                  Text('${b.chapterCount}', style: theme.textTheme.bodySmall),
-                                ],
-                              ),
-                            ),
-                          ),
-                        ),
-                      );
-                  return Scrollbar(
-                    controller: scroll,
-                    child: ListView(
-                      controller: scroll,
-                      children: [
-                        head(en ? 'Old Testament' : 'பழைய ஏற்பாடு', otOpen,
-                            () => setPanel(() => otOpen = !otOpen)),
-                        if (otOpen)
-                          for (final b in books)
-                            if (b.number < 40) row(b),
-                        head(en ? 'New Testament' : 'புதிய ஏற்பாடு', ntOpen,
-                            () => setPanel(() => ntOpen = !ntOpen)),
-                        if (ntOpen)
-                          for (final b in books)
-                            if (b.number >= 40) row(b),
-                      ],
-                    ),
-                  );
-                }),
-              ),
-            ),
-          ),
-        );
-      },
-    );
-    if (picked == null || picked.number == widget.book.number || !mounted) return;
-    Navigator.of(context).pushReplacement(MaterialPageRoute(
-      builder: (_) => BibleReaderScreen(book: picked, initialChapter: 1),
-    ));
-  }
-
+  /// Book and chapter on one screen (books left, chapters right), this one marked.
   Future<void> _pickChapter() async {
-    final picked = await showModalBottomSheet<int>(
-      context: context,
-      showDragHandle: true,
-      builder: (ctx) => GridView.builder(
-        padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
-        gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-            maxCrossAxisExtent: 64, mainAxisSpacing: 8, crossAxisSpacing: 8),
-        itemCount: widget.book.chapterCount,
-        itemBuilder: (_, i) => Stack(
-          children: [
-            Positioned.fill(
-              child: OutlinedButton(
-                style: OutlinedButton.styleFrom(padding: EdgeInsets.zero),
-                onPressed: () => Navigator.of(ctx).pop(i + 1),
-                child: Text('${i + 1}'),
-              ),
-            ),
-            // How far this chapter is read.
-            Positioned(
-              left: 8,
-              right: 8,
-              bottom: 6,
-              child: IgnorePointer(child: ChapterProgressLine(widget.book.number, i + 1)),
-            ),
-          ],
-        ),
-      ),
-    );
-    if (picked != null) {
-      if (_inPages) {
-        _pagesToChapter(picked);
-      } else {
-        _pages.jumpToPage(picked - 1);
-      }
+    final got = await pickBibleChapter(context, book: widget.book, chapter: _chapter);
+    if (got == null || !mounted) return;
+    if (got.$1.number != widget.book.number) {
+      Navigator.of(context).pushReplacement(MaterialPageRoute(
+        builder: (_) => BibleReaderScreen(book: got.$1, initialChapter: got.$2),
+      ));
+      return;
+    }
+    final picked = got.$2;
+    if (_inPages) {
+      _pagesToChapter(picked);
+    } else {
+      _pages.jumpToPage(picked - 1);
     }
   }
 
@@ -489,8 +374,48 @@ class _BibleReaderScreenState extends State<BibleReaderScreen> {
   }
 
   /// Hides the phone's status bar while reading pages full screen; shows it otherwise.
+  /// Scrolling: reading down hides the bars above and below (full screen); scrolling
+  /// back up, or reaching the top of the chapter, brings them again (as in the messages).
+  bool _hideBars = false;
+  double _barH = 0; // top bar height (kept while hidden)
+  double _bottomH = 0; // previous / next buttons height (kept while hidden)
+  // Only the bars are drawn again when they come and go (not the chapter), so the text
+  // keeps moving smoothly; the phone's status bar goes once the text has stopped moving.
+  final _hideN = ValueNotifier<bool>(false);
+  Timer? _sysTimer;
+
+  void _setHideBars(bool h) {
+    if (h == _hideBars || !mounted) return;
+    _hideBars = h;
+    _hideN.value = h;
+    _sysTimer?.cancel();
+    if (h) {
+      _sysTimer = Timer(const Duration(milliseconds: 450), _syncSystemBars);
+    } else {
+      _syncSystemBars();
+    }
+  }
+
+  bool _onChapterScroll(ScrollNotification n) {
+    // Still moving (dragged or flung): the status bar waits until it stops.
+    final waiting = _sysTimer;
+    if (n is ScrollUpdateNotification && waiting != null && waiting.isActive) {
+      waiting.cancel();
+      _sysTimer = Timer(const Duration(milliseconds: 450), _syncSystemBars);
+    }
+    if (n is ScrollUpdateNotification && n.metrics.axis == Axis.vertical) {
+      final d = n.scrollDelta ?? 0;
+      if (n.dragDetails != null) {
+        if (d > 4 && n.metrics.pixels > 40) _setHideBars(true);
+        if (d < -4) _setHideBars(false);
+      }
+      if (n.metrics.pixels <= 0) _setHideBars(false);
+    }
+    return false;
+  }
+
   void _syncSystemBars() {
-    final hide = mounted && _inPages && _ready && !_bars;
+    final hide = mounted && _ready && (_inPages ? !_bars : _hideBars);
     if (hide == _systemBarsHidden) return;
     _systemBarsHidden = hide;
     SystemChrome.setEnabledSystemUIMode(hide ? SystemUiMode.immersiveSticky : SystemUiMode.edgeToEdge);
@@ -519,12 +444,12 @@ class _BibleReaderScreenState extends State<BibleReaderScreen> {
     if (id.startsWith('bible_') && id.contains('_${widget.book.number}_')) _loadAllMarks();
   }
 
-  /// The verses of this book that messages quote (a 🔗 after each, on the pages).
-  Set<int> _quoted = const {};
+  /// The verses of this book that messages speak of -> how many paragraphs (on the pages).
+  Map<int, int> _quoted = const {};
   final Map<int, TapGestureRecognizer> _linkTaps = {};
 
   Future<void> _loadQuoted() async {
-    final q = await VerseRefs.instance.quotedVerses(_linkLangs, widget.book.number);
+    final q = await VerseRefs.instance.quotedCounts(_linkLangs(_mode == BibleMode.english), widget.book.number);
     if (mounted && q.isNotEmpty) setState(() => _quoted = q);
   }
 
@@ -589,8 +514,8 @@ class _BibleReaderScreenState extends State<BibleReaderScreen> {
             color: both ? base.color?.withValues(alpha: 0.75) : null,
           ));
     }
-    if (_verseLinks && _quoted.contains(c * 1000 + v + 1)) {
-      runs.addAll(verseLinkSpans(_linkTap(c, v + 1), numberColor, _fontSize * 0.85));
+    if (_verseLinks && _quoted.containsKey(c * 1000 + v + 1)) {
+      runs.addAll(verseLinkSpans(_linkTap(c, v + 1), numberColor, _fontSize, _quoted[c * 1000 + v + 1]!));
     }
     return runs;
   }
@@ -1172,7 +1097,7 @@ class _BibleReaderScreenState extends State<BibleReaderScreen> {
     if (inset > _topInset) _topInset = inset; // (kept, so the pages never move)
     final barH = MediaQuery.paddingOf(context).top +
         kToolbarHeight +
-        (appProfile.englishOnly ? 0 : 52);
+        (appProfile.oneLanguage ? 0 : 52);
     final start = widget.initialVerse != null && widget.initialVerse! > 0
         ? _chapter * 1000 + widget.initialVerse! - 1
         : _chapter * 1000;
@@ -1405,38 +1330,44 @@ class _BibleReaderScreenState extends State<BibleReaderScreen> {
   }
 
   /// The top bar: book and chapter (tap to pick a chapter), Messages, ⋮, Tamil / English.
+  /// Height of the switch row under the toolbar (தமிழ் | English | Both).
+  static const _nameRow = 52.0;
+
   AppBar _bar(int total) {
     return AppBar(
-        // The book being read (always shown: a long name gets a little smaller) and
-        // chapter ▾. The books open from ☰ in front of தமிழ் | English | Both.
+        // Books and chapters open from the ▦ button (the page's heading names them).
         titleSpacing: 0,
         title: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            if (appProfile.englishOnly)
-              IconButton(
-                tooltip: 'Books',
-                icon: Icon(Icons.toc, color: Theme.of(context).colorScheme.primary),
-                onPressed: _pickBook,
-              ),
-            Flexible(
-              child: InkWell(
-                onTap: _pickBook,
-                child: FittedBox(
-                  fit: BoxFit.scaleDown,
-                  alignment: Alignment.centerLeft,
-                  child: Text(_bookName, maxLines: 1),
+            // The book and chapter are in the heading of the page; here only the button
+            // that opens books and chapters.
+            // In the colours of the home page's cards (they follow the chosen theme), like
+            // the small Bible button in the Messages.
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 4),
+              child: Tooltip(
+                message: _mode == BibleMode.english ? 'Book and chapter' : 'புத்தகம், அதிகாரம்',
+                child: Material(
+                  borderRadius: BorderRadius.circular(8),
+                  clipBehavior: Clip.antiAlias,
+                  child: Ink(
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(8),
+                      gradient: homeCardVelvet(ThemeController.of(context).value),
+                    ),
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(8),
+                      onTap: _pickChapter,
+                      child: SizedBox(
+                        width: 34,
+                        height: 34,
+                        child: Icon(Icons.grid_view_rounded,
+                            size: 20, color: homeCardColors(ThemeController.of(context).value).text),
+                      ),
+                    ),
+                  ),
                 ),
-              ),
-            ),
-            InkWell(
-              onTap: total > 1 ? _pickChapter : null,
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(' $_chapter'),
-                  if (total > 1) const Icon(Icons.arrow_drop_down),
-                ],
               ),
             ),
           ],
@@ -1445,35 +1376,24 @@ class _BibleReaderScreenState extends State<BibleReaderScreen> {
           IconButton(
             icon: const Icon(Icons.manage_search),
             tooltip: _mode == BibleMode.tamil ? 'வேதாகமத் தேடல்' : 'Search the Bible',
-            onPressed: () => Navigator.of(context)
-                .push(MaterialPageRoute(builder: (_) => const BibleSearchScreen())),
+            onPressed: () => Navigator.of(context).push(MaterialPageRoute(
+                builder: (_) => BibleSearchScreen(book: widget.book, chapter: _chapter))),
           ),
           const GoToMessagesButton(),
-          // அ (Tamil) / T (English): font, size, page colour, layout — shows at once.
-          IconButton(
-            tooltip: _mode == BibleMode.tamil ? 'எழுத்து' : 'Text',
-            icon: Text(_mode == BibleMode.tamil ? 'அ' : 'T',
-                style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w600)),
-            onPressed: () => showReadingPanel(context, lang: _mode == BibleMode.tamil ? 'ta' : 'en'),
-          ),
           MoreMenu(
             bible: true, // Tamil tab → Tamil menu; English or Both → English
             onPdf: _savePdf,
+            // Font, size, page colour, layout: in ⋮, as in the messages.
+            onTextPanel: () => showReadingPanel(context, lang: _mode == BibleMode.tamil ? 'ta' : 'en'),
             // Opens this chapter in the top half; main menu below.
             splitTop: (_) => BibleReaderScreen(book: widget.book, initialChapter: _chapter),
           ),
         ],
-        bottom: appProfile.englishOnly
+        bottom: appProfile.oneLanguage
             ? null
             : PreferredSize(
                 preferredSize: const Size.fromHeight(52),
-                child: BibleModeSwitch(
-                  leading: IconButton(
-                    tooltip: _mode == BibleMode.tamil ? 'புத்தகங்கள்' : 'Books',
-                    icon: Icon(Icons.toc, color: Theme.of(context).colorScheme.primary),
-                    onPressed: _pickBook,
-                  ),
-                ),
+                child: const BibleModeSwitch(),
               ),
       );
   }
@@ -1518,14 +1438,35 @@ class _BibleReaderScreenState extends State<BibleReaderScreen> {
     final textColor = ts.value.textColor(context, theme.colorScheme.onSurface);
     final numberColor = theme.colorScheme.primary;
     final total = widget.book.chapterCount;
-    WidgetsBinding.instance.addPostFrameCallback((_) => _syncSystemBars());
+    // (Scrolling down: the status bar waits for the text to stop; see _setHideBars.)
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (_inPages || !_hideBars) _syncSystemBars();
+    });
     if (_inPages && _ready) return _buildPages(context, _bar(total), _chapterButtons(theme, total));
 
+    // The bars lie over the text and slide away when reading down, so the text never jumps
+    // (as in the messages). Their heights are kept while hidden (the phone's status bar
+    // goes too, which would otherwise move everything).
+    final mq = MediaQuery.of(context);
+    if (!_hideBars) {
+      // (Never smaller: for a moment after coming back the phone's status bar is still away.)
+      _barH = math.max(_barH, mq.viewPadding.top + kToolbarHeight + (appProfile.oneLanguage ? 0 : _nameRow));
+      _bottomH = total <= 1 ? 0 : math.max(_bottomH, 48 + mq.viewPadding.bottom);
+    }
+    final buttons = _chapterButtons(theme, total);
+    // A swipe must be clearly sideways before it turns the chapter (else it scrolls).
+    final slop = (mq.gestureSettings.touchSlop ?? kTouchSlop) * 2.5;
     return Scaffold(
-      appBar: _bar(total),
       body: !_ready
           ? const Center(child: CircularProgressIndicator())
-          : PageView.builder(
+          : Stack(
+              children: [
+                Positioned.fill(
+                  child: NotificationListener<ScrollNotification>(
+                    onNotification: _onChapterScroll,
+                    child: MediaQuery(
+                      data: mq.copyWith(gestureSettings: DeviceGestureSettings(touchSlop: slop)),
+                      child: PageView.builder(
               controller: _pages,
               itemCount: total,
               onPageChanged: (i) {
@@ -1535,7 +1476,9 @@ class _BibleReaderScreenState extends State<BibleReaderScreen> {
                 final half = _half;
                 if (half != null && !_followingChapter) ReadAlong.instance.moved(half, (i + 1) * 1000, 0);
               },
-              itemBuilder: (_, i) => _ChapterPage(
+              itemBuilder: (_, i) => MediaQuery(
+                data: mq, // (the chapter's own up / down scrolling: the usual feel)
+                child: _ChapterPage(
                 key: _pageKeys.putIfAbsent(i + 1, () => GlobalKey<_ChapterPageState>()),
                 book: widget.book.number,
                 bookTamil: widget.book.tamil,
@@ -1550,12 +1493,49 @@ class _BibleReaderScreenState extends State<BibleReaderScreen> {
                 fontSize: _fontSize,
                 textColor: textColor,
                 numberColor: numberColor,
+                topPad: _barH,
+                bottomPad: _bottomH,
                 onUserScroll: _half == null
                     ? null
                     : (v, f) => ReadAlong.instance.moved(_half!, (i + 1) * 1000 + v, f),
               ),
+              ),
+                      ),
+                    ),
+                  ),
+                ),
+                // The top bar: slides up out of view while reading down.
+                ValueListenableBuilder<bool>(
+                  valueListenable: _hideN,
+                  builder: (_, hidden, topBar) => AnimatedPositioned(
+                    duration: const Duration(milliseconds: 220),
+                    curve: Curves.easeOutCubic,
+                    left: 0,
+                    right: 0,
+                    top: hidden ? -_barH - 4 : 0,
+                    height: _barH,
+                    child: topBar!,
+                  ),
+                  child: RepaintBoundary(child: _bar(total)),
+                ),
+                // Previous / next: slides down out of view.
+                if (buttons != null)
+                  ValueListenableBuilder<bool>(
+                    valueListenable: _hideN,
+                    builder: (_, hidden, bottomBar) => AnimatedPositioned(
+                      duration: const Duration(milliseconds: 220),
+                      curve: Curves.easeOutCubic,
+                      left: 0,
+                      right: 0,
+                      bottom: hidden ? -_bottomH - 4 : 0,
+                      height: _bottomH,
+                      child: bottomBar!,
+                    ),
+                    child: RepaintBoundary(
+                        child: Material(color: theme.colorScheme.surface, elevation: 2, child: buttons)),
+                  ),
+              ],
             ),
-      bottomNavigationBar: _chapterButtons(Theme.of(context), total),
     );
   }
 }
@@ -1580,6 +1560,8 @@ class _ChapterPage extends StatefulWidget {
     required this.textColor,
     required this.numberColor,
     this.onUserScroll,
+    this.topPad = 0,
+    this.bottomPad = 0,
   });
 
   final int book;
@@ -1596,6 +1578,9 @@ class _ChapterPage extends StatefulWidget {
   final Color textColor;
   final Color numberColor;
   final void Function(int verse, double fraction)? onUserScroll; // read along
+  /// Room above / below the text for the bars that lie over it (scrolling only).
+  final double topPad;
+  final double bottomPad;
 
   @override
   State<_ChapterPage> createState() => _ChapterPageState();
@@ -1617,10 +1602,7 @@ class _ChapterPageState extends State<_ChapterPage> {
   void initState() {
     super.initState();
     _loadMarks();
-    VerseRefs.instance.quotedVerses(_linkLangs, widget.book).then((q) {
-      final mine = q.where((id) => id ~/ 1000 == widget.chapter).map((id) => id % 1000).toSet();
-      if (mounted && mine.isNotEmpty) setState(() => _quoted = mine);
-    });
+    _loadQuoted();
     HighlightEvents.instance.addListener(_onHighlightsDeleted);
     for (final c in [_scroll, _scrollTa, _scrollEn]) {
       c.addListener(_trackProgress);
@@ -1660,8 +1642,24 @@ class _ChapterPageState extends State<_ChapterPage> {
     }
   }
 
-  /// Verses of this chapter that messages quote (a 🔗 after each).
-  Set<int> _quoted = const {};
+  /// Verses of this chapter that messages speak of -> how many paragraphs.
+  Map<int, int> _quoted = const {};
+
+  void _loadQuoted() {
+    VerseRefs.instance.quotedCounts(_linkLangs(!widget.showTamil), widget.book).then((q) {
+      final mine = {
+        for (final e in q.entries)
+          if (e.key ~/ 1000 == widget.chapter) e.key % 1000: e.value,
+      };
+      if (mounted && mine.isNotEmpty) setState(() => _quoted = mine);
+    });
+  }
+
+  @override
+  void didUpdateWidget(_ChapterPage old) {
+    super.didUpdateWidget(old);
+    if (old.showTamil != widget.showTamil) _loadQuoted();
+  }
   final Map<int, TapGestureRecognizer> _linkTaps = {};
 
   TapGestureRecognizer _linkTap(int verse) => _linkTaps.putIfAbsent(
@@ -1909,8 +1907,8 @@ class _ChapterPageState extends State<_ChapterPage> {
             chosen: _selIn(true, v), chosenColor: chosenColor),
       ));
     }
-    if (_verseLinks && _quoted.contains(i) && onlyEnglish != false) {
-      children.addAll(verseLinkSpans(_linkTap(i), widget.numberColor, widget.fontSize * 0.85));
+    if (_verseLinks && _quoted.containsKey(i) && onlyEnglish != false) {
+      children.addAll(verseLinkSpans(_linkTap(i), widget.numberColor, widget.fontSize, _quoted[i]!));
     }
 
     final key = _textKeys.putIfAbsent('$onlyEnglish-$v', () => GlobalKey());
@@ -2101,7 +2099,7 @@ class _ChapterPageState extends State<_ChapterPage> {
         thumbColor: widget.textColor.withValues(alpha: 0.35),
         child: SingleChildScrollView(
           controller: c,
-          padding: EdgeInsets.fromLTRB(20, 10, 24, _sel == null ? 40 : 110),
+          padding: EdgeInsets.fromLTRB(20, 10 + (en ? 0 : widget.topPad), 24, (_sel == null ? 40 : 110) + (en ? widget.bottomPad : 0)),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
@@ -2174,7 +2172,7 @@ class _ChapterPageState extends State<_ChapterPage> {
             thumbColor: widget.textColor.withValues(alpha: 0.35),
             child: SingleChildScrollView(
               controller: _scroll,
-              padding: EdgeInsets.fromLTRB(20, 12, 24, _sel == null ? 48 : 110),
+              padding: EdgeInsets.fromLTRB(20, 12 + widget.topPad, 24, (_sel == null ? 48 : 110) + widget.bottomPad),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [

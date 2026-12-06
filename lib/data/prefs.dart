@@ -75,6 +75,25 @@ class Prefs {
     return v is bool ? v : null;
   }
 
+  /// A copy of everything saved (for the backup).
+  Future<Map<String, dynamic>> snapshot() async {
+    await _ensureLoaded();
+    return Map<String, dynamic>.from(_data!);
+  }
+
+  /// Several changes saved at once (null removes a key): one write, not one per key.
+  Future<void> setAll(Map<String, Object?> values) async {
+    await _ensureLoaded();
+    values.forEach((key, value) {
+      if (value == null) {
+        _data!.remove(key);
+      } else {
+        _data![key] = value;
+      }
+    });
+    await _save();
+  }
+
   Future<void> set(String key, Object? value) async {
     await _ensureLoaded();
     if (value == null) {

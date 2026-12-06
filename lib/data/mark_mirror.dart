@@ -14,7 +14,7 @@ int _words(String t) => t
     .length;
 
 /// Where the text starts after a paragraph number like "12  " or "27. ".
-int textStart(String text) => RegExp(r'^\d{1,3}[.\s]\s*').firstMatch(text)?.end ?? 0;
+int textStart(String text) => RegExp(r'^\d{1,3}(?:-\d{1,3})?[.\s]\s*').firstMatch(text)?.end ?? 0;
 
 /// The lines of a paragraph: each runs from one , ; . ? ! to the next.
 /// A single word before a comma ("Now,") is joined to the words after it.

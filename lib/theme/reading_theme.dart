@@ -31,8 +31,35 @@ enum ReadingTheme {
         surfaceTintColor: Colors.transparent,
       ),
       dividerColor: text.withValues(alpha: 0.15),
+      // The chosen button of a switch (All / ⏲ / Year …, தமிழ் / English): in the home
+      // page cards' colour for this theme.
+      segmentedButtonTheme: SegmentedButtonThemeData(
+        style: ButtonStyle(
+          backgroundColor: WidgetStateProperty.resolveWith(
+              (s) => s.contains(WidgetState.selected) ? cardColor : null),
+          foregroundColor: WidgetStateProperty.resolveWith(
+              (s) => s.contains(WidgetState.selected) ? cardTextColor : null),
+          iconColor: WidgetStateProperty.resolveWith(
+              (s) => s.contains(WidgetState.selected) ? cardTextColor : null),
+        ),
+      ),
     );
   }
+
+  /// The home page cards' velvet: light at the top left, deep at the bottom right. Red for
+  /// Light, the skin tone of Christ in the picture for Dark, brown for Sepia, green for
+  /// Calm green, blue for Night blue.
+  List<Color> get velvet => switch (this) {
+        ReadingTheme.dark => const [Color(0xFFF5CF8F), Color(0xFFE6B274), Color(0xFFC48647), Color(0xFF8E552B)],
+        ReadingTheme.light => const [Color(0xFFA8361A), Color(0xFF8A2A14), Color(0xFF6E1F0E), Color(0xFF3E120C)],
+        ReadingTheme.sepia => const [Color(0xFF9C6B3C), Color(0xFF80552D), Color(0xFF654020), Color(0xFF38220F)],
+        ReadingTheme.green => const [Color(0xFF3E7D4A), Color(0xFF2F653A), Color(0xFF224D2B), Color(0xFF0F2A16)],
+        ReadingTheme.navy => const [Color(0xFF3463A8), Color(0xFF274F8C), Color(0xFF1B3B6E), Color(0xFF0B1D3D)],
+      };
+
+  /// A card's main colour and the colour of the words on it.
+  Color get cardColor => velvet[2];
+  Color get cardTextColor => this == ReadingTheme.dark ? const Color(0xFF2E1607) : Colors.white;
 }
 
 /// Holds the current theme for the whole app and remembers it.

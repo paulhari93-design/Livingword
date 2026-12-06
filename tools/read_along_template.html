@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Read Along</title>
+<style>
+/* A list of messages on the left, one reading column, the player docked at the bottom;
+   the sentence being spoken is lit like a reading lamp. */
+:root{
+  --bg:#f6f3ec; --paper:#fffdf8; --ink:#2a2622; --muted:#7a7066; --accent:#7a2e2e; --lamp:#f3dfa6; --rule:#e5ddcf; --pick:#efe6d6;
+  --serif:Georgia,"Times New Roman",serif; --ui:"Segoe UI",system-ui,sans-serif;
+}
+@media (prefers-color-scheme: dark){:root:not([data-theme="light"]){--bg:#1b1917;--paper:#23201d;--ink:#ece6dc;--muted:#a59a8d;--accent:#e2a6a0;--lamp:#5a4a1e;--rule:#3a342e;--pick:#2e2925;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#1b1917;--paper:#23201d;--ink:#ece6dc;--muted:#a59a8d;--accent:#e2a6a0;--lamp:#5a4a1e;--rule:#3a342e;--pick:#2e2925;color-scheme:dark}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--ink);font-family:var(--ui);display:grid;grid-template-columns:300px 1fr;grid-template-rows:1fr auto;height:100vh}
+aside{grid-row:1/3;border-right:1px solid var(--rule);background:var(--paper);display:flex;flex-direction:column;min-height:0}
+aside .top{padding:14px 14px 10px;border-bottom:1px solid var(--rule)}
+aside h2{margin:0 0 8px;font:600 15px var(--ui)}
+aside input{width:100%;font:14px var(--ui);padding:8px 10px;border:1px solid var(--rule);border-radius:8px;background:var(--bg);color:var(--ink)}
+#list{overflow-y:auto;flex:1;padding:6px}
+#list button{display:block;width:100%;text-align:left;border:0;background:none;color:var(--ink);padding:8px 10px;border-radius:8px;cursor:pointer;font:14px/1.3 var(--ui)}
+#list button:hover{background:var(--pick)}
+#list button.on{background:var(--lamp)}
+#list .c{display:block;font:600 11px var(--ui);letter-spacing:.05em;color:var(--accent)}
+#list .m{display:block;font-size:12px;color:var(--muted)}
+.rough{color:#b45309}
+.right{display:flex;flex-direction:column;min-height:0;min-width:0}
+header{padding:14px 20px 10px;border-bottom:1px solid var(--rule);background:var(--paper);display:flex;gap:12px;align-items:flex-start}
+header .code{font:600 12px/1 var(--ui);letter-spacing:.08em;color:var(--accent)}
+header h1{margin:4px 0 0;font:600 20px/1.25 var(--serif)}
+header .hint{color:var(--muted);font-size:13px;margin-top:2px}
+#menu{display:none}
+main{flex:1;overflow-y:auto;padding:18px 20px 40px}
+article{max-width:40rem;margin:0 auto;font:400 19px/1.75 var(--serif)}
+article p{margin:0 0 1em;text-align:justify;hyphens:auto}
+.n{color:var(--accent);font:600 13px var(--ui);margin-right:.45em}
+.ed{color:var(--muted)}
+.s{cursor:pointer;border-radius:4px;transition:background-color .25s;padding:1px 0}
+.s:hover{text-decoration:underline;text-decoration-color:var(--rule)}
+.s.on{background:var(--lamp)}
+.empty{color:var(--muted);text-align:center;margin-top:20vh;font:16px var(--ui)}
+.player{grid-column:2;border-top:1px solid var(--rule);background:var(--paper);padding:8px 20px 12px}
+.bar{max-width:40rem;margin:0 auto;display:flex;flex-direction:column;gap:6px}
+.track{display:flex;align-items:center;gap:10px;font:12px var(--ui);color:var(--muted);font-variant-numeric:tabular-nums}
+input[type=range]{flex:1;accent-color:var(--accent);min-width:0}
+.ctrls{display:flex;align-items:center;justify-content:center;gap:14px}
+button.b{font:600 14px var(--ui);color:var(--ink);background:none;border:1px solid var(--rule);border-radius:999px;padding:8px 12px;cursor:pointer}
+button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+#play{background:var(--accent);color:var(--paper);border-color:var(--accent);width:56px;height:56px;padding:0;font-size:20px}
+#speed{min-width:58px}
+@media (max-width:760px){
+  body{grid-template-columns:1fr}
+  aside{position:fixed;inset:0 auto 0 0;width:min(86vw,320px);z-index:5;transform:translateX(-100%);transition:transform .2s;box-shadow:0 0 30px #0005}
+  body.open aside{transform:none}
+  .player{grid-column:1}
+  #menu{display:block}
+  header,main,.player{padding-left:16px;padding-right:16px}
+}
+@media (prefers-reduced-motion: reduce){.s,aside{transition:none}}
+</style>
+</head>
+<body>
+<aside>
+  <div class="top"><h2>Messages with read-along</h2><input id="q" type="search" placeholder="Search code or title" aria-label="Search messages"></div>
+  <div id="list"></div>
+</aside>
+<div class="right">
+  <header>
+    <button class="b" id="menu" aria-label="Messages">☰</button>
+    <div><div class="code" id="code"></div><h1 id="title">Choose a message</h1><div class="hint">Tap any sentence to hear it from there. Space = play / pause, ← → = 10 seconds.</div></div>
+  </header>
+  <main id="main"><article id="text"><p class="empty">Pick a message from the list.</p></article></main>
+</div>
+<div class="player">
+  <div class="bar">
+    <div class="track"><span id="cur">0:00</span><input id="seek" type="range" min="0" max="1000" value="0" aria-label="Position"><span id="dur">0:00</span></div>
+    <div class="ctrls">
+      <button class="b" id="back" aria-label="Back 10 seconds">−10s</button>
+      <button class="b" id="play" aria-label="Play">▶</button>
+      <button class="b" id="fwd" aria-label="Forward 10 seconds">+10s</button>
+      <button class="b" id="speed" aria-label="Speed">1×</button>
+    </div>
+  </div>
+</div>
+<audio id="a" preload="metadata"></audio>
+<script>
+const INDEX=/*INDEX*/[];
+const $=id=>document.getElementById(id), a=$('a');
+const fmt=t=>{t=Math.max(0,t|0);const h=Math.floor(t/3600),m=Math.floor(t/60)%60,s=t%60;return (h?h+':'+String(m).padStart(2,'0'):m)+':'+String(s).padStart(2,'0')};
+const esc=s=>s.replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const ed=s=>esc(s).replace(/\[[^\]]*\]?/g,m=>'<i class="ed">'+m+'</i>');
+const store={get(k){try{return JSON.parse(localStorage.getItem('ra_'+k))}catch(e){return null}},set(k,v){try{localStorage.setItem('ra_'+k,JSON.stringify(v))}catch(e){}}};
+let D=null, T=[], spans=[], cur=-1, lastUser=0, code=null;
+
+function drawList(){
+  const q=$('q').value.trim().toLowerCase();
+  $('list').innerHTML=INDEX.filter(m=>!q||(m.c+' '+m.t).toLowerCase().includes(q)).map(m=>
+    `<button data-c="${m.c}" class="${m.c===code?'on':''}"><span class="c">${esc(m.c)}</span>${esc(m.t)}<span class="m">${esc(m.pl||'')}${m.pl?' · ':''}${fmt(m.d)}${m.q<0.4?' · <span class="rough">rough timing</span>':''}</span></button>`).join('')||'<p class="empty" style="margin:20px 0">No match.</p>';
+}
+$('q').oninput=drawList;
+$('list').onclick=e=>{const b=e.target.closest('button');if(b){open(b.dataset.c);document.body.classList.remove('open')}};
+$('menu').onclick=()=>document.body.classList.toggle('open');
+
+window.RA=d=>{ if(d.code!==code)return; D=d; render(); };
+function open(c){
+  if(code&&a.currentTime)store.set('pos_'+code,a.currentTime);
+  code=c; store.set('last',c); D=null; cur=-1;
+  const m=INDEX.find(x=>x.c===c);
+  $('code').textContent=c+(m.pl?' · '+m.pl.toUpperCase():''); $('title').textContent=m.t; document.title=m.t+' – Read Along';
+  $('text').innerHTML='<p class="empty">Loading…</p>'; drawList();
+  a.src='Audio_English/'+encodeURIComponent(m.a); a.load();
+  const s=document.createElement('script'); s.src='read_along_data/'+encodeURIComponent(c)+'.js';
+  s.onerror=()=>{$('text').innerHTML='<p class="empty">The text for this message is missing. Run read_along.bat again.</p>'};
+  document.body.appendChild(s);
+}
+function render(){
+  T=D.s; const byP={};
+  T.forEach((x,k)=>(byP[x[0]]=byP[x[0]]||[]).push(k));
+  $('text').innerHTML=D.p.map((p,pi)=>{
+    let h='',at=0;
+    for(const k of byP[pi]||[]){const [,s,e]=T[k]; h+=ed(p.slice(at,s))+`<span class="s" data-k="${k}">${ed(p.slice(s,e))}</span>`; at=e;}
+    h+=ed(p.slice(at));
+    return `<p>${D.n[pi]?'<b class="n">'+D.n[pi]+'</b>':''}${h}</p>`;
+  }).join('');
+  spans=[]; document.querySelectorAll('.s').forEach(el=>spans[+el.dataset.k]=el);
+  $('main').scrollTop=0;
+  const pos=store.get('pos_'+code);
+  if(pos&&pos>5){ if(a.readyState>=1)a.currentTime=pos; else a.addEventListener('loadedmetadata',()=>{a.currentTime=pos},{once:true}); }
+  tick();
+}
+function find(t){let lo=0,hi=T.length-1,r=-1;while(lo<=hi){const m=(lo+hi)>>1;if(T[m][3]<=t){r=m;lo=m+1}else hi=m-1}return r}
+function show(k){
+  if(k===cur)return;
+  if(spans[cur])spans[cur].classList.remove('on');
+  cur=k; const el=spans[k]; if(!el)return; el.classList.add('on');
+  if(Date.now()-lastUser>4000){
+    const m=$('main'),r=el.getBoundingClientRect(),mr=m.getBoundingClientRect();
+    if(r.top<mr.top+60||r.bottom>mr.bottom-80)m.scrollTo({top:m.scrollTop+r.top-mr.top-mr.height*0.3,behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'auto':'smooth'});
+  }
+}
+function tick(){
+  $('cur').textContent=fmt(a.currentTime);
+  if(a.duration)$('seek').value=a.currentTime/a.duration*1000;
+  if(T.length)show(a.currentTime<T[0][3]-0.5?-1:find(a.currentTime+0.15));
+}
+let saveAt=0;
+a.addEventListener('timeupdate',()=>{tick(); if(code&&Date.now()-saveAt>5000){saveAt=Date.now();store.set('pos_'+code,a.currentTime)}});
+a.addEventListener('loadedmetadata',()=>{$('dur').textContent=fmt(a.duration)});
+a.addEventListener('play',()=>{$('play').textContent='❚❚';$('play').setAttribute('aria-label','Pause')});
+a.addEventListener('pause',()=>{$('play').textContent='▶';$('play').setAttribute('aria-label','Play')});
+$('play').onclick=()=>code&&(a.paused?a.play():a.pause());
+$('back').onclick=()=>{a.currentTime=Math.max(0,a.currentTime-10)};
+$('fwd').onclick=()=>{a.currentTime=Math.min(a.duration||1e9,a.currentTime+10)};
+const speeds=[1,1.25,1.5,0.75];let si=0;
+$('speed').onclick=()=>{si=(si+1)%speeds.length;a.playbackRate=speeds[si];$('speed').textContent=speeds[si]+'×'};
+$('seek').oninput=e=>{if(a.duration)a.currentTime=e.target.value/1000*a.duration};
+$('text').onclick=e=>{const s=e.target.closest('.s');if(s&&T.length){a.currentTime=T[+s.dataset.k][3];lastUser=0;a.play()}};
+['wheel','touchmove'].forEach(ev=>$('main').addEventListener(ev,()=>lastUser=Date.now(),{passive:true}));
+document.addEventListener('keydown',e=>{
+  if(e.target.tagName==='INPUT')return;
+  if(e.code==='Space'){e.preventDefault();$('play').click()}
+  else if(e.key==='ArrowLeft')$('back').click(); else if(e.key==='ArrowRight')$('fwd').click();
+});
+drawList();
+const last=store.get('last'); if(last&&INDEX.some(m=>m.c===last))open(last); else if(INDEX.length)open(INDEX[0].c);
+</script>
+</body>
+</html>

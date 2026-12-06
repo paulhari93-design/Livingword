@@ -13,8 +13,11 @@ import 'search_screen.dart' show SearchOptionsRow, SearchHistoryList;
 /// downloaded with the Bible).
 ///  * One word: the words that start with it, with how often each is used.
 ///  * More words: the verses that have them together, while typing.
+/// Opened from a chapter ([book], [chapter]): it can also search in that book only.
 class BibleSearchScreen extends StatefulWidget {
-  const BibleSearchScreen({super.key});
+  const BibleSearchScreen({super.key, this.book, this.chapter});
+  final BibleBookInfo? book;
+  final int? chapter;
 
   @override
   State<BibleSearchScreen> createState() => _BibleSearchScreenState();
@@ -22,7 +25,8 @@ class BibleSearchScreen extends StatefulWidget {
 
 class _BibleSearchScreenState extends State<BibleSearchScreen> {
   final _controller = TextEditingController();
-  late String _lang =
+  // The language of the Bible tab chosen before (தமிழ் / English / Both: Tamil).
+  late final String _lang =
       appProfile.englishOnly || bibleMode.value == BibleMode.english ? 'en' : 'ta';
   bool get _en => _lang == 'en';
 
@@ -31,6 +35,9 @@ class _BibleSearchScreenState extends State<BibleSearchScreen> {
   List<WordHit> _words = const [];
   bool _showWords = false;
   String _lastQuery = '';
+  // Search only in the book it was opened from.
+  bool _inChapter = false;
+  bool get _canChapter => widget.book != null;
 
   static const _max = 2000;
   List<String> _history = [];
@@ -82,7 +89,8 @@ class _BibleSearchScreenState extends State<BibleSearchScreen> {
     }
     if (_showHistory) setState(() => _showHistory = false);
     final words = searchWords(text);
-    if (words.length == 1 && !text.endsWith(' ')) {
+    // One word: the words that start with it (in the whole Bible); in one book, its verses.
+    if (words.length == 1 && !text.endsWith(' ') && !_inChapter) {
       SearchDb.instance.bibleWords(_lang, words.first).then((list) {
         if (!mounted || _controller.text != text) return;
         setState(() {
@@ -99,8 +107,13 @@ class _BibleSearchScreenState extends State<BibleSearchScreen> {
   Future<void> _run({required bool prefix}) async {
     final typed = _controller.text;
     final lang = _lang;
-    final found = await SearchDb.instance.bibleSearch(lang, typed, prefix: prefix, allWords: _all, limit: _max);
-    if (!mounted || typed != _controller.text || lang != _lang) return;
+    final chapter = _inChapter;
+    final found = await SearchDb.instance.bibleSearch(lang, typed,
+        prefix: prefix,
+        allWords: _all,
+        limit: _max,
+        book: chapter ? widget.book!.number : null);
+    if (!mounted || typed != _controller.text || lang != _lang || chapter != _inChapter) return;
     setState(() {
       _clear();
       _hits = found;
@@ -272,17 +285,18 @@ class _BibleSearchScreenState extends State<BibleSearchScreen> {
               if (_controller.text.trim().isNotEmpty) _onChanged(_controller.text);
             },
           ),
-          if (!appProfile.englishOnly)
+          if (_canChapter)
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-              child: SegmentedButton<String>(
-                segments: const [
-                  ButtonSegment(value: 'ta', label: Text('தமிழ்')),
-                  ButtonSegment(value: 'en', label: Text('English (KJV)')),
+              child: SegmentedButton<bool>(
+                showSelectedIcon: false,
+                segments: [
+                  ButtonSegment(value: true, label: Text(_en ? 'This book' : 'இந்த புஸ்தகம்')),
+                  ButtonSegment(value: false, label: Text(_en ? 'All books' : 'எல்லா புஸ்தகங்கள்')),
                 ],
-                selected: {_lang},
+                selected: {_inChapter},
                 onSelectionChanged: (s) {
-                  setState(() => _lang = s.first);
+                  setState(() => _inChapter = s.first);
                   _onChanged(_controller.text);
                 },
               ),

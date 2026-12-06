@@ -4,17 +4,25 @@ import '../data/cloud.dart';
 import '../data/library.dart';
 import '../data/progress.dart';
 import '../data/places.dart';
+import '../data/audio.dart';
+import '../widgets/list_icons.dart';
+import '../widgets/audio_bar.dart' show AudioEngine;
+import 'main_menu_screen.dart' show homeCardColors, homeCardVelvet;
 import '../data/series.dart';
 import '../models/message.dart';
 import '../theme/reading_theme.dart';
 import 'message_lang_switch.dart';
 import 'reader_screen.dart';
+import 'audio_only_screen.dart';
+import 'audio_downloads_screen.dart';
 import 'qa_screen.dart';
 import 'search_screen.dart';
 import 'section_switch.dart';
 import '../data/profile.dart';
 import '../widgets/more_menu.dart';
 import '../widgets/open_message.dart';
+import '../l10n.dart';
+import '../widgets/busy.dart';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
@@ -24,7 +32,7 @@ class HomeScreen extends StatefulWidget {
 }
 
 /// How the list is shown: everything, by year, by first letter (quick search), or by series.
-enum _View { all, year, quick, series }
+enum _View { all, year, quick, series, audio } // audio: Tamil messages with a recording
 
 /// Tamil letters in alphabet order, and the vowel signs in order — used only to put the
 /// boxes of the Quick search grid in a sensible order.
@@ -91,18 +99,86 @@ class _HomeScreenState extends State<HomeScreen> {
     super.initState();
     messageLang.addListener(_loadCatalog);
     _loadCatalog();
+    AudioEngine.instance.loadRecent();
     SeriesStore.instance.all().then((s) {
       if (mounted) setState(() => _series = s);
     });
     PlaceStore.instance.load().then((_) {
       if (mounted) setState(() {});
     });
+    // English: each sermon's length (from its recording).
+    AudioStore.english.addListener(_onAudioIndex);
+    AudioStore.english.load();
+    // Tamil: which messages have a recording (the 🔊 list).
+    AudioStore.tamil.addListener(_onAudioIndex);
+    AudioStore.tamil.load();
+    // …and the English + Tamil recordings put together (🔊, listening only).
+    AudioStore.merged.addListener(_onAudioIndex);
+    AudioStore.merged.load();
     ReadingProgress.instance.load();
   }
+
+  void _onAudioIndex() {
+    if (mounted) setState(() {});
+    _checkMerged();
+  }
+
+  /// The English + Tamil recordings downloaded on this phone (✓ in the 🔊 list).
+  Set<String> _mxHave = const {};
+  Future<void> _checkMerged() async {
+    final have = (await AudioStore.merged.downloadedSizes()).keys.toSet();
+    if (mounted && (have.length != _mxHave.length || !have.containsAll(_mxHave))) {
+      setState(() => _mxHave = have);
+    }
+  }
+
+  /// One English + Tamil recording, from the ⬇ beside it in the list.
+  Future<void> _downloadOne(MessageInfo m) async {
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      await AudioStore.merged.download(m.code);
+    } catch (_) {
+      messenger.showSnackBar(const SnackBar(
+          content: Text('பதிவிறக்க முடியவில்லை. இணைய இணைப்பைப் பார்த்து மீண்டும் முயலவும்.')));
+    }
+    await _checkMerged();
+  }
+
+  Widget? _downloadState(MessageInfo m) {
+    final code = m.code.toUpperCase();
+    if (AudioStore.merged.info(code) == null) return null;
+    final p = AudioStore.merged.downloads[code];
+    if (p != null) {
+      return SizedBox(
+        width: 40,
+        height: 40,
+        child: Center(
+          child: ValueListenableBuilder<double>(
+            valueListenable: p,
+            builder: (_, v, __) => SizedBox(
+                width: 22, height: 22, child: CircularProgressIndicator(value: v > 0 ? v : null, strokeWidth: 3)),
+          ),
+        ),
+      );
+    }
+    if (_mxHave.contains(code)) {
+      return Icon(Icons.download_done_rounded, color: Theme.of(context).colorScheme.primary);
+    }
+    return IconButton(
+      tooltip: 'பதிவிறக்கு',
+      icon: const Icon(Icons.download_rounded),
+      onPressed: () => _downloadOne(m),
+    );
+  }
+
+
 
   @override
   void dispose() {
     messageLang.removeListener(_loadCatalog);
+    AudioStore.english.removeListener(_onAudioIndex);
+    AudioStore.tamil.removeListener(_onAudioIndex);
+    AudioStore.merged.removeListener(_onAudioIndex);
     _searchCtrl.dispose();
     super.dispose();
   }
@@ -147,13 +223,50 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
-  Future<void> _open(MessageInfo info) async {
-    final message = await loadMessage(context, info);
+  Future<void> _open(MessageInfo info, {bool listenOnly = false, bool fromAudio = false}) async {
+    // The English + Tamil put together: just the recording (no text needed).
+    if (listenOnly && AudioStore.merged.info(info.code) != null) {
+      FocusScope.of(context).unfocus();
+      await Navigator.of(context).push(MaterialPageRoute(
+          builder: (_) => AudioOnlyScreen(
+              message: Message(code: info.code, title: info.title, paragraphs: const [], lang: 'mx'))));
+      return;
+    }
+    // A VGR recording of a message with no Tamil text in the app yet: just the recording.
+    if (listenOnly && info.file.isEmpty && AudioStore.tamil.info(info.code) != null) {
+      FocusScope.of(context).unfocus();
+      await Navigator.of(context).push(MaterialPageRoute(
+          builder: (_) => AudioOnlyScreen(
+              message: Message(code: info.code, title: info.title, paragraphs: const [], lang: 'ta'))));
+      return;
+    }
+    // 🔊 read-along whose timings follow VGR's own text (the books show MessageHub's).
+    Message? vgr;
+    if (fromAudio && !listenOnly && !_english) {
+      final a = _tamilAudio(info.code);
+      if (a != null && a.$2 && (a.$1.info(info.code)?.alt ?? false)) vgr = await a.$1.readAlongText(info.code);
+      if (!mounted) return;
+    }
+    final message = vgr ?? await loadMessage(context, info);
     if (message == null || !mounted) return;
+    // One part of a message (from a series): where the reader is in that part, else its start.
+    int? start;
+    if (info.startParagraph != null && vgr == null) {
+      start = info.startParagraph;
+      await ReadingProgress.instance.load();
+      final p = ReadingProgress.instance.paragraphOf(message.storageId);
+      if (p != null && p > start! && (info.endParagraph == null || p < info.endParagraph!)) start = p;
+      if (!mounted) return;
+    }
     final fromSearch = _query.isNotEmpty;
     FocusScope.of(context).unfocus();
+    // 🔊 → "recording only": the recording without the text (the app's text is another
+    // translation than the interpreter read).
     await Navigator.of(context).push(
-      MaterialPageRoute(builder: (_) => ReaderScreen(message: message)),
+      MaterialPageRoute(
+          builder: (_) => listenOnly
+              ? AudioOnlyScreen(message: message)
+              : ReaderScreen(message: message, initialParagraph: start)),
     );
     // Back from the message: the search box is empty again.
     if (fromSearch && mounted) {
@@ -163,10 +276,38 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   bool get _english => messageLang.value == 'en';
+
+  /// How long the recording is (English: the English one; Tamil: the Tamil one), or 0.
+  int _seconds(MessageInfo m) => m.lang == 'en'
+      ? AudioStore.english.info(m.code)?.seconds ?? 0
+      : _tamilAudio(m.code)?.$1.info(m.code)?.seconds ?? 0; // (the recording that plays)
+
+  static String _hm(int secs) => '${secs ~/ 3600}:${((secs % 3600) ~/ 60).toString().padLeft(2, '0')}';
   String _say(String ta, String en) => _english ? en : ta;
 
-  /// The messages of the open year / series (or all of them).
+  /// 🔊 is for the Tamil list only; in English it is "All".
+  _View get _shown => _view == _View.audio && _english ? _View.all : _view;
+
+  /// The messages of the open year / series, the Tamil ones with a recording (🔊), or all.
   List<MessageInfo> _scope() {
+    if (_shown == _View.audio) {
+      final list = _all
+          .where((m) => AudioStore.tamil.info(m.code) != null || AudioStore.merged.info(m.code) != null)
+          .toList();
+      // Recordings of messages with no Tamil text in the app yet: listening only.
+      final have = {for (final m in _all) m.code.toUpperCase()};
+      for (final store in [AudioStore.merged, AudioStore.tamil]) {
+        for (final code in store.codes) {
+          final name = store.info(code)?.name;
+          if (name != null && !have.contains(code)) {
+            have.add(code);
+            list.add(MessageInfo(code: code, title: name, file: ''));
+          }
+        }
+      }
+      list.sort((a, b) => a.code.compareTo(b.code));
+      return list;
+    }
     if (_view == _View.year && _year != null) {
       return _all.where((m) => m.code.startsWith('$_year-')).toList();
     }
@@ -176,10 +317,23 @@ class _HomeScreenState extends State<HomeScreen> {
     }
     if (_view == _View.series && _seriesIndex != null && _seriesIndex! < _series.length) {
       final byCode = {for (final m in _all) m.code.toUpperCase(): m};
-      return [
-        for (final c in _series[_seriesIndex!].codes)
-          if (byCode[c] != null) byCode[c]!,
-      ];
+      final series = _series[_seriesIndex!];
+      final out = <MessageInfo>[];
+      for (final entry in series.codes) {
+        final (code, part) = SeriesInfo.split(entry);
+        final m = byCode[code];
+        if (m == null) continue;
+        if (part == null) {
+          out.add(m);
+          continue;
+        }
+        // One part of a message preached in parts: opens at that part.
+        final starts = series.at[code]?[_english ? 'en' : 'ta'];
+        if (starts == null || part < 1 || part > starts.length) continue;
+        out.add(m.asPart(part, _say('பாகம்', 'Part'), starts[part - 1],
+            part < starts.length ? starts[part] : null));
+      }
+      return out;
     }
     return _all;
   }
@@ -203,19 +357,23 @@ class _HomeScreenState extends State<HomeScreen> {
         child: SegmentedButton<_View>(
           showSelectedIcon: false,
           segments: [
-            for (final (v, ta, en) in [
-              (_View.all, 'அனைத்தும்', 'All'),
-              (_View.year, 'ஆண்டு', 'Year'),
-              (_View.quick, 'விரைவு', 'Quick'),
-              (_View.series, 'தொகுப்பு', 'Series'),
-            ])
+            // Tamil: the messages that can be listened to (a tape).
+            if (!_english)
               ButtonSegment(
-                value: v,
-                // Shrinks to fit, so four buttons fit on a phone even in Tamil.
-                label: FittedBox(fit: BoxFit.scaleDown, child: Text(_say(ta, en), maxLines: 1)),
-              ),
+                  value: _View.audio,
+                  tooltip: _say('ஒலிப்பதிவு உள்ளவை', 'With audio'),
+                  label: const Icon(Icons.volume_up_rounded, size: 22)),
+            // Pictures instead of words: all (an open book), year (a calendar), quick
+            // (A-Z), series (books in a row).
+            for (final (v, ta, en, icon) in [
+              (_View.all, 'அனைத்தும்', 'All', const Icon(Icons.auto_stories_rounded, size: 22) as Widget),
+              (_View.series, 'தொகுப்பு', 'Series', const BooksRowIcon()),
+              (_View.year, 'ஆண்டு', 'Year', const Icon(Icons.calendar_month_rounded, size: 22)),
+              (_View.quick, 'விரைவு', 'Quick', AzIcon(english: _english)),
+            ])
+              ButtonSegment(value: v, tooltip: _say(ta, en), label: icon),
           ],
-          selected: {_view},
+          selected: {_shown},
           onSelectionChanged: (v) => setState(() {
             _view = v.first;
             _year = null;
@@ -236,23 +394,43 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   /// Under each message: a thin line showing how far it is read (full when read).
-  Widget _subtitle(MessageInfo m, ThemeData theme) {
+  Widget _subtitle(MessageInfo m, ThemeData theme, {bool readAlong = false}) {
     final (p, done) = _readState(m);
     // The code, and on the right where it was preached (e.g. "Oakland CA").
     final place = PlaceStore.instance.of(m.code);
-    final codeLine = place.isEmpty
+    // How long its recording is (e.g. "Time: 1:42" / "நேரம்: 1:42"), above the place.
+    final secs = _seconds(m);
+    final time = secs > 0 ? '${_say('நேரம்', 'Time')}: ${_hm(secs)}' : '';
+    final codeLine = place.isEmpty && time.isEmpty
         ? Text(m.code)
         : Row(
+            crossAxisAlignment: CrossAxisAlignment.end,
             children: [
               Text(m.code),
               const SizedBox(width: 12),
               Expanded(
-                child: Text(
-                  place,
-                  textAlign: TextAlign.right,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: theme.textTheme.bodySmall,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (time.isNotEmpty)
+                      // 📖: reads along with the text.
+                      Row(mainAxisSize: MainAxisSize.min, children: [
+                        if (readAlong) ...[
+                          Icon(Icons.menu_book_rounded, size: 14, color: theme.colorScheme.primary),
+                          const SizedBox(width: 4),
+                        ],
+                        Text(time, style: theme.textTheme.bodySmall),
+                      ]),
+                    if (place.isNotEmpty)
+                      Text(
+                        place,
+                        textAlign: TextAlign.right,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.bodySmall,
+                      ),
+                  ],
                 ),
               ),
             ],
@@ -278,6 +456,103 @@ class _HomeScreenState extends State<HomeScreen> {
           ],
         ),
       ],
+    );
+  }
+
+  /// A Tamil message's recording, and whether it reads along (📖):
+  ///   1. the English + Tamil put together (clear audio) always: with 📖 when it follows
+  ///      the text, else just to listen to (Pillar of Cloud);
+  ///   2. else VGR's Tamil recording: with 📖 when it follows the text, else to listen to.
+  (AudioStore, bool)? _tamilAudio(String code) {
+    final mx = AudioStore.merged.info(code), ta = AudioStore.tamil.info(code);
+    if (mx != null) return (AudioStore.merged, mx.timed);
+    if (ta != null) return (AudioStore.tamil, ta.timed);
+    return null;
+  }
+
+  static String _clock(int secs) {
+    final h = secs ~/ 3600, m = (secs % 3600) ~/ 60, s = secs % 60;
+    String two(int n) => n.toString().padLeft(2, '0');
+    return h > 0 ? '$h:${two(m)}:${two(s)}' : '$m:${two(s)}';
+  }
+
+  /// ▶ Continue listening: the last recording heard, from where it was left. Only when no
+  /// recording is loaded (the mini player is closed), in the home cards' colours.
+  Widget? _continueTile(List<MessageInfo> results, ThemeData theme) {
+    if (AudioEngine.instance.current != null) return null;
+    final r = AudioEngine.instance.recent.value;
+    if (r == null || r['l'] == 'en') return null;
+    final code = (r['c'] as String?) ?? '';
+    MessageInfo? m;
+    for (final x in results) {
+      if (x.code.toUpperCase() == code) {
+        m = x;
+        break;
+      }
+    }
+    if (m == null) return null;
+    final info = m;
+    final readAlong = _tamilAudio(info.code)?.$2 ?? false;
+    final secs = (r['s'] as num?)?.toInt() ?? 0;
+    final t = ThemeController.of(context).value;
+    final colors = homeCardColors(t);
+    final fg = colors.text;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
+      child: Material(
+        elevation: 2,
+        color: colors.card,
+        borderRadius: BorderRadius.circular(14),
+        clipBehavior: Clip.antiAlias,
+        child: Ink(
+          decoration: BoxDecoration(gradient: homeCardVelvet(t)),
+          child: ListTile(
+            leading: Icon(Icons.play_circle_fill_rounded, size: 36, color: fg),
+            title: Tr('தொடர்ந்து கேளுங்கள் / Continue listening',
+                style: theme.textTheme.labelLarge?.copyWith(fontWeight: FontWeight.w700, color: fg)),
+            subtitle: Text('${info.title}\n${info.code} · ▶ ${_clock(secs)}',
+                maxLines: 3,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.bodyMedium?.copyWith(color: fg.withValues(alpha: 0.9))),
+            isThreeLine: true,
+            onTap: () => _open(info, listenOnly: !readAlong, fromAudio: true),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// 🔊 list: every Tamil message with a recording; 📖 beside the time = it reads along
+  /// (opens with the text); without 📖 it opens just the player (Pillar of Cloud).
+  Widget _audioList(List<MessageInfo> results) {
+    final theme = Theme.of(context);
+    return RefreshIndicator(
+      onRefresh: _refresh,
+      child: ListenableBuilder(
+        listenable: Listenable.merge([ReadingProgress.instance, AudioEngine.instance.recent, AudioEngine.instance]),
+        builder: (context, _) {
+          final cont = _continueTile(results, theme);
+          final first = cont == null ? 0 : 1;
+          return ListView.separated(
+          itemCount: results.length + first,
+          separatorBuilder: (_, i) => i < first ? const SizedBox.shrink() : const Divider(height: 1),
+          itemBuilder: (_, j) {
+            if (j < first) return cont!;
+            final i = j - first;
+            final m = results[i];
+            final a = _tamilAudio(m.code);
+            final readAlong = a?.$2 ?? false;
+            return ListTile(
+              leading: const Icon(Icons.volume_up_rounded),
+              title: Text(m.title),
+              subtitle: _subtitle(m, theme, readAlong: readAlong),
+              trailing: readAlong ? null : _downloadState(m),
+              onTap: () => _open(m, listenOnly: !readAlong, fromAudio: true),
+            );
+          },
+          );
+        },
+      ),
     );
   }
 
@@ -424,7 +699,7 @@ class _HomeScreenState extends State<HomeScreen> {
     final have = {for (final m in _all) m.code.toUpperCase()};
     final rows = <(int, int)>[]; // (series index, how many here)
     for (var i = 0; i < _series.length; i++) {
-      final n = _series[i].codes.where(have.contains).length;
+      final n = _series[i].codes.where((c) => have.contains(SeriesInfo.split(c).$1)).length;
       if (n > 0) rows.add((i, n));
     }
     if (rows.isEmpty) {
@@ -484,7 +759,7 @@ class _HomeScreenState extends State<HomeScreen> {
     final theme = Theme.of(context);
     final scope = _scope();
     final searching = _query.trim().isNotEmpty;
-    final results = (searching || _view == _View.all || _inGroup ? scope : _all)
+    final results = (searching || _shown == _View.all || _shown == _View.audio || _inGroup ? scope : _all)
         .where((m) => m.matches(_query))
         .toList();
 
@@ -508,7 +783,7 @@ class _HomeScreenState extends State<HomeScreen> {
             textAlign: TextAlign.center),
       );
     } else {
-      body = _messageList(results);
+      body = _shown == _View.audio ? _audioList(results) : _messageList(results);
     }
 
     return PopScope(
@@ -525,7 +800,16 @@ class _HomeScreenState extends State<HomeScreen> {
             builder: (_, lang, __) => FittedBox(
               fit: BoxFit.scaleDown,
               alignment: Alignment.centerLeft,
-              child: Text(lang == 'en' ? 'Spoken Word' : 'உரைக்கப்பட்ட வார்த்தை'),
+              // Bold, in the velvet of the page's theme (like the Bible card, the switch and ▶).
+              child: Builder(builder: (context) {
+                final v = ThemeController.of(context).value.velvet;
+                return ShaderMask(
+                  blendMode: BlendMode.srcIn,
+                  shaderCallback: (r) => LinearGradient(colors: [v[0], v[2]]).createShader(r),
+                  child: Text(lang == 'en' ? 'Spoken Word' : 'உரைக்கப்பட்ட வார்த்தை',
+                      style: const TextStyle(fontSize: 24, fontWeight: FontWeight.w800)),
+                );
+              }),
             ),
           ),
           actions: [
@@ -543,11 +827,13 @@ class _HomeScreenState extends State<HomeScreen> {
         body: Column(
           children: [
             const SizedBox(height: 8),
-            if (!appProfile.englishOnly)
+            if (!appProfile.oneLanguage)
               ValueListenableBuilder<String>(
                 valueListenable: messageLang,
                 builder: (_, lang, __) =>
-                    MessageLangSwitch(value: lang == 'en' ? 'en' : 'ta', onChanged: messageLang.set),
+                    MessageLangSwitch(
+                        value: lang == 'en' ? 'en' : 'ta',
+                        onChanged: (v) => whileBusy(context, () => messageLang.set(v))),
               ),
             _viewSwitch(),
             Padding(
@@ -558,13 +844,17 @@ class _HomeScreenState extends State<HomeScreen> {
                   prefixIcon: const Icon(Icons.search),
                   // In "All": how many messages there are, e.g. "Search 1204 messages…";
                   // in Year / Quick / Series no number.
-                  hintText: _view == _View.all
+                  hintText: _shown == _View.audio
+                      ? 'தமிழ் ஒலிநாடாவுடன் இருக்கும் செய்திகள்'
+                      : _view == _View.all
                       ? (_english
                           ? 'Search ${scope.length} messages by name or code (e.g. 47-0508)'
-                          : '${scope.length} செய்திகள் · தலைப்பு அல்லது வருடக்குறியீடு தேடல் (47-0508)')
+                          : '${scope.length} - தமிழ் செய்தி புத்தகங்கள்')
                       : (_english
                           ? 'Search by name or code (e.g. 47-0508)'
-                          : 'தலைப்பு அல்லது வருடக்குறியீடு தேடல் (47-0508)'),
+                          : _view == _View.series
+                          ? 'தொகுப்புகள்'
+                          : 'தலைப்பு அல்லது வருடக்குறியீடு (47-0508, yesu)'),
                   hintMaxLines: 2,
                   // While searching: how many were found.
                   suffixText: searching ? '${results.length} / ${scope.length}' : null,

@@ -19,6 +19,14 @@ class BibleProgress extends ChangeNotifier {
   bool _loaded = false;
   Timer? _saveTimer;
 
+  /// Read again from what is saved (after a backup was restored).
+  Future<void> reload() {
+    _saveTimer?.cancel();
+    _loaded = false;
+    _books = {};
+    return load();
+  }
+
   Future<void> load() async {
     if (_loaded) return;
     _loaded = true;

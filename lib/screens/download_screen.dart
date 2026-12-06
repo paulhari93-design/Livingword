@@ -16,12 +16,17 @@ class DownloadScreen extends StatefulWidget {
   final bool offerMessages;
   final bool offerBible;
   final bool firstRun;
+  /// Ticked from the start (when offered); otherwise offered unticked, for the user to add.
+  final bool checkMessages;
+  final bool checkBible;
 
   const DownloadScreen({
     super.key,
     this.offerMessages = true,
     this.offerBible = true,
     this.firstRun = false,
+    this.checkMessages = true,
+    this.checkBible = true,
   });
 
   @override
@@ -29,8 +34,8 @@ class DownloadScreen extends StatefulWidget {
 }
 
 class _DownloadScreenState extends State<DownloadScreen> {
-  late bool _messages = widget.offerMessages;
-  late bool _bible = widget.offerBible;
+  late bool _messages = widget.offerMessages && widget.checkMessages;
+  late bool _bible = widget.offerBible && widget.checkBible;
   bool _busy = false;
   String _status = '';
   double? _progress;
@@ -41,40 +46,48 @@ class _DownloadScreenState extends State<DownloadScreen> {
     setState(() {
       _busy = true;
       _error = null;
+      _phase = '${_bible ? 'b' : ''}${_messages ? 'm' : ''}';
+      _progress = null;
+      _status = _bible && _messages
+          ? tr('வேதாகமமும் செய்திகளும் பதிவிறக்கம்… / Downloading the Bible and the messages…')
+          : _bible
+              ? tr('வேதாகமம் பதிவிறக்கம்… / Downloading Bible…')
+              : tr('செய்திகள் பதிவிறக்கம்… / Downloading messages…');
     });
+    // Both at the same time; the picture shows how far the two are together.
+    final parts = <String, double>{};
+    void moved(String k, double v) {
+      if (!mounted) return;
+      parts[k] = v.clamp(0.0, 1.0);
+      final n = (_bible ? 1 : 0) + (_messages ? 1 : 0);
+      setState(() => _progress = parts.values.fold<double>(0, (a, b) => a + b) / n);
+    }
+
+    Future<void> bible() async {
+      await Cloud.instance.downloadBible(onProgress: (d, t) => moved('b', t == 0 ? 0 : d / t));
+      if (!await LocalFiles.instance.hasBibleFiles) {
+        throw StateError('The Bible was not received');
+      }
+      moved('b', 1);
+    }
+
+    Future<void> messages() async {
+      await Cloud.instance.syncMessages(onProgress: (d, t) => moved('m', t == 0 ? 0 : d / t));
+      Library.instance.reload();
+      if (!await LocalFiles.instance.hasMessageFiles) {
+        throw StateError('No messages were received');
+      }
+      await LocalFiles.instance.setMessagesDownloaded(true);
+      moved('m', 1);
+    }
+
     try {
-      if (_bible) {
-        setState(() {
-          _status = tr('வேதாகமம் பதிவிறக்கம்… / Downloading Bible…');
-          _phase = 'b';
-          _progress = null;
-        });
-        await Cloud.instance.downloadBible(
-          onProgress: (d, t) => setState(() => _progress = d / t),
-        );
-        if (!await LocalFiles.instance.hasBibleFiles) {
-          throw StateError('The Bible was not received');
-        }
-      }
-      if (_messages) {
-        setState(() {
-          _status = tr('செய்திகள் பதிவிறக்கம்… / Downloading messages…');
-          _phase = 'm';
-          _progress = null;
-        });
-        await Cloud.instance.syncMessages(
-          onProgress: (d, t) => setState(() => _progress = t == 0 ? null : d / t),
-        );
-        Library.instance.reload();
-        if (!await LocalFiles.instance.hasMessageFiles) {
-          throw StateError('No messages were received');
-        }
-        await LocalFiles.instance.setMessagesDownloaded(true);
-      }
+      await Future.wait([if (_bible) bible(), if (_messages) messages()]);
       await LocalFiles.instance.markSetupDone();
       if (!mounted) return;
       _finish(true);
     } catch (e) {
+      if (!mounted) return;
       setState(() {
         _busy = false;
         _error = tr('பதிவிறக்கம் தோல்வி. இணைய இணைப்பைச் சரிபார்த்து மீண்டும் முயலவும்.\n'

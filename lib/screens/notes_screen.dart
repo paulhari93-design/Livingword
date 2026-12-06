@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../data/notes.dart';
+import '../data/prefs.dart';
 import '../services/pdf_export.dart';
 import '../widgets/more_menu.dart';
 import 'section_switch.dart';
@@ -132,6 +133,9 @@ class NotesScreen extends StatefulWidget {
 
 class _NotesScreenState extends State<NotesScreen> {
   final _store = NotesStore.instance;
+  // The list opens where it was left (while the app is open).
+  static double _listOffset = 0;
+  late final _listScroll = ScrollController(initialScrollOffset: _listOffset);
 
   @override
   void initState() {
@@ -142,6 +146,8 @@ class _NotesScreenState extends State<NotesScreen> {
 
   @override
   void dispose() {
+    if (_listScroll.hasClients) _listOffset = _listScroll.offset;
+    _listScroll.dispose();
     _store.removeListener(_changed);
     super.dispose();
   }
@@ -189,6 +195,11 @@ class _NotesScreenState extends State<NotesScreen> {
               onTap: () => Navigator.of(ctx).pop('prepare'),
             ),
             ListTile(
+              leading: const Icon(Icons.share_outlined),
+              title: const Tr('PDF ஆக பகிர் / Share as PDF'),
+              onTap: () => Navigator.of(ctx).pop('share'),
+            ),
+            ListTile(
               leading: const Icon(Icons.edit_outlined),
               title: const Tr('பெயர் மாற்று / Rename'),
               onTap: () => Navigator.of(ctx).pop('rename'),
@@ -204,6 +215,9 @@ class _NotesScreenState extends State<NotesScreen> {
     );
     if (!mounted || choice == null) return;
     switch (choice) {
+      case 'share':
+        PdfExport.saveWithMessages(context,
+            fileName: PdfExport.fileName(n.title), blocks: _noteBlocks(n), share: true);
       case 'prepare':
         await _store.setActive(isActive ? null : n);
         if (!mounted || isActive) return;
@@ -231,6 +245,22 @@ class _NotesScreenState extends State<NotesScreen> {
     }
   }
 
+  /// Every note in one PDF: saved, or shared (WhatsApp, Gmail, Drive…).
+  void _allAsPdf(List<Note> notes, {bool share = false}) {
+    if (notes.isEmpty) return;
+    PdfExport.saveWithMessages(
+      context,
+      fileName: 'MyNotes.pdf',
+      share: share,
+      blocks: [
+        for (final (i, n) in notes.indexed) ...[
+          if (i > 0) const PdfBlock(TextSpan(text: ' '), spaceAfter: 24),
+          ..._noteBlocks(n),
+        ],
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final notes = _store.notes;
@@ -245,19 +275,8 @@ class _NotesScreenState extends State<NotesScreen> {
           MoreMenu(
             showNotes: false,
             pdfLabel: 'எல்லா குறிப்புகளும் PDF ஆக / All notes as PDF',
-            onPdf: () {
-              if (notes.isEmpty) return;
-              PdfExport.saveWithMessages(
-                context,
-                fileName: 'MyNotes.pdf',
-                blocks: [
-                  for (final (i, n) in notes.indexed) ...[
-                    if (i > 0) const PdfBlock(TextSpan(text: ' '), spaceAfter: 24),
-                    ..._noteBlocks(n),
-                  ],
-                ],
-              );
-            },
+            onPdf: () => _allAsPdf(notes),
+            onSharePdf: () => _allAsPdf(notes, share: true),
           ),
         ],
       ),
@@ -287,6 +306,7 @@ class _NotesScreenState extends State<NotesScreen> {
                     ),
                   )
                 : ListView.separated(
+                    controller: _listScroll,
                     itemCount: notes.length,
                     separatorBuilder: (_, __) => const Divider(height: 1),
                     itemBuilder: (_, i) {
@@ -333,11 +353,45 @@ class _NoteEditorScreenState extends State<NoteEditorScreen> {
   late final _controller = TextEditingController(text: widget.note.body);
   Timer? _timer;
   final _store = NotesStore.instance;
+  // Opens where it was left (not at the top), also after the app was closed.
+  final _scroll = ScrollController();
+  String get _posKey => 'note_pos_${widget.note.id}';
 
   @override
   void initState() {
     super.initState();
     _store.addListener(_external);
+    _scroll.addListener(_moved);
+    _restorePlace();
+  }
+
+  Future<void> _restorePlace() async {
+    double? at;
+    try {
+      at = double.tryParse(await Prefs.instance.getString(_posKey) ?? '');
+    } catch (_) {}
+    if (at == null || at <= 0) return;
+    // After the text is laid out (a long note takes a frame or two).
+    for (var i = 0; i < 5 && mounted; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+      if (_scroll.hasClients && _scroll.position.maxScrollExtent > 0) {
+        _scroll.jumpTo(at.clamp(0.0, _scroll.position.maxScrollExtent));
+        return;
+      }
+    }
+  }
+
+  Timer? _posTimer;
+  void _moved() {
+    _posTimer?.cancel();
+    _posTimer = Timer(const Duration(milliseconds: 400), _savePlace);
+  }
+
+  void _savePlace() {
+    if (!_scroll.hasClients) return;
+    try {
+      Prefs.instance.set(_posKey, _scroll.offset.toStringAsFixed(0));
+    } catch (_) {}
   }
 
   /// A quote was added from elsewhere: show it.
@@ -365,6 +419,9 @@ class _NoteEditorScreenState extends State<NoteEditorScreen> {
   @override
   void dispose() {
     _save();
+    _posTimer?.cancel();
+    _savePlace();
+    _scroll.dispose();
     _store.removeListener(_external);
     _controller.dispose();
     super.dispose();
@@ -395,6 +452,15 @@ class _NoteEditorScreenState extends State<NoteEditorScreen> {
                 blocks: _noteBlocks(n),
               );
             },
+            onSharePdf: () {
+              _save();
+              PdfExport.saveWithMessages(
+                context,
+                fileName: PdfExport.fileName(n.title),
+                blocks: _noteBlocks(n),
+                share: true,
+              );
+            },
           ),
         ],
       ),
@@ -403,6 +469,7 @@ class _NoteEditorScreenState extends State<NoteEditorScreen> {
           padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
           child: TextField(
             controller: _controller,
+            scrollController: _scroll,
             onChanged: _changed,
             maxLines: null,
             expands: true,

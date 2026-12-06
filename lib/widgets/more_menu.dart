@@ -29,6 +29,7 @@ class MoreMenu extends StatelessWidget {
   const MoreMenu({
     super.key,
     this.onPdf,
+    this.onSharePdf,
     this.pdfLabel,
     this.showNotes = true,
     this.splitTop,
@@ -38,14 +39,17 @@ class MoreMenu extends StatelessWidget {
     this.scrolling,
     this.onScrolling,
     this.showMarks = true,
+    this.onTextPanel,
   });
 
   /// Messages: true = scrolling, false = pages; null = no such option on this screen.
   final bool? scrolling;
   final ValueChanged<bool>? onScrolling;
   final bool showMarks; // false when "Bookmarks & highlights" is already a button on the bar
+  final VoidCallback? onTextPanel; // reader: "Text & background" (font, size, colours, layout)
 
   final VoidCallback? onPdf; // null = no PDF option on this screen
+  final VoidCallback? onSharePdf; // null = no "Share as PDF" on this screen
   final String? pdfLabel; // "தமிழ் / English"
   final bool showNotes;
   final WidgetBuilder? splitTop; // "Open in split view": this screen on top, main menu below
@@ -99,8 +103,12 @@ class MoreMenu extends StatelessWidget {
             pushInLang(context, english ? 'en' : 'ta', const NewsScreen());
           case 'pdf':
             onPdf?.call();
+          case 'sharepdf':
+            onSharePdf?.call();
           case 'close_split':
             closeAppSplit(context);
+          case 'textpanel':
+            onTextPanel?.call();
           case 'text':
             showTextSettings(context);
           case 'theme':
@@ -142,12 +150,16 @@ class MoreMenu extends StatelessWidget {
                 children: [
                   const Icon(Icons.auto_stories_outlined),
                   const SizedBox(width: 12),
-                  Expanded(child: Text(say('பக்கம் திருப்புதல் / Page turning'))),
+                  Expanded(child: Text(say('புத்தக முறை / Book mode'))),
                   IgnorePointer(child: Switch(value: !scrolling!, onChanged: (_) {})),
                 ],
               ),
             ),
           );
+        }
+        // Reader: fonts, size, text and page colours, layout — first in the menu.
+        if (onTextPanel != null) {
+          items.insert(0, item('textpanel', const Icon(Icons.text_fields), 'எழுத்து & பின்னணி / Text & background'));
         }
         if (showNotes) items.add(item('notes', const Icon(Icons.sticky_note_2_outlined), 'எனது குறிப்புகள் / MyNotes'));
         if (showMarks) {
@@ -156,6 +168,9 @@ class MoreMenu extends StatelessWidget {
         items.add(item('history', const Icon(Icons.history), 'வரலாறு / History'));
         if (onPdf != null) {
           items.add(item('pdf', const Icon(Icons.picture_as_pdf_outlined), pdfLabel ?? 'PDF ஆக சேமி / Save as PDF'));
+        }
+        if (onSharePdf != null) {
+          items.add(item('sharepdf', const Icon(Icons.share_outlined), 'PDF ஆக பகிர் / Share as PDF'));
         }
         if (splitTop != null) {
           items.add(item('split', const Icon(Icons.splitscreen_outlined),

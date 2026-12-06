@@ -44,6 +44,14 @@ class NotesStore extends ChangeNotifier {
     return null;
   }
 
+  /// Read again from what is saved (after a backup was restored).
+  Future<void> reload() {
+    _loaded = false;
+    _notes = [];
+    _activeId = null;
+    return load();
+  }
+
   Future<void> load() async {
     if (_loaded) return;
     try {

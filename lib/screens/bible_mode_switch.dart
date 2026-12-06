@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../data/bible.dart';
 import '../l10n.dart';
+import '../widgets/busy.dart';
 
 /// [ தமிழ் | English | Both ] switch used on the book list and in the reader.
 class BibleModeSwitch extends StatelessWidget {
@@ -30,7 +31,7 @@ class BibleModeSwitch extends StatelessWidget {
               ),
             ],
             selected: {mode},
-            onSelectionChanged: (s) => bibleMode.set(s.first),
+            onSelectionChanged: (s) => whileBusy(context, () => bibleMode.set(s.first)),
           )),
         ]),
       ),

@@ -14,6 +14,8 @@ class ProfileController extends ValueNotifier<AppProfile?> {
 
   bool get englishOnly => value == AppProfile.englishOnly;
   bool get tamilOnly => value == AppProfile.tamilOnly;
+  /// English only or Tamil only: no language switches anywhere.
+  bool get oneLanguage => englishOnly || tamilOnly;
 
   Future<void> load() async {
     final saved = await Prefs.instance.getString(_key);

@@ -55,6 +55,14 @@ class BookmarkStore extends ChangeNotifier {
   List<Bookmark> _items = [];
   bool _loaded = false;
 
+  /// Read again from what is saved (after a backup was restored).
+  Future<void> reload() async {
+    _loaded = false;
+    _items = [];
+    await all();
+    notifyListeners();
+  }
+
   Future<List<Bookmark>> all() async {
     if (!_loaded) {
       _loaded = true;

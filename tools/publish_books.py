@@ -13,6 +13,7 @@ Options:
     --dry-run      only show what would happen, upload nothing
     --no-notify    upload new books without sending a notification
     --remove CODE  take a book out of the app (e.g. --remove 53-0218)
+    --remove-ta CODE  take only the Tamil message out (the English stays)
     --full         read every file again (normally only new / changed files are read)
 """
 import argparse
@@ -123,16 +124,88 @@ def send_notification(new_items, english=False):
     print("Notification sent:", messaging.send(msg))
 
 
-def sync_series(db, dry_run: bool, titles: dict = None):
+def _part_starts(code, numbers, books):
+    """Where each part of a message preached in parts begins, as paragraph positions:
+    {"en": [...], "ta": [...]}. numbers: the paragraph number (VGR) each part starts at,
+    e.g. [1, 405]. English: the paragraph with that number; Tamil: the first Tamil
+    paragraph matched to it (or, without that, the paragraph with that number)."""
+    out = {}
+    en_at = None
+    en = (books.get("en") or {}).get(code)
+    if en:
+        paras = json.loads(en["json"]).get("paragraphs", [])
+        at, numbered = [], []
+        for n in numbers:
+            i = next((k for k, t in enumerate(paras) if re.match(r"^\s*%d\s" % n, t)), None)
+            numbered.append(i)
+            # The part's own title just before ("THE SPOKEN WORD IS THE ORIGINAL SEED 2"):
+            # the part starts there.
+            for b in range(i - 1, max(-1, i - 5), -1) if i else ():
+                if re.match(r"^\s*\d+\s", paras[b]):
+                    break
+                letters = re.sub(r"[^A-Za-z]", "", paras[b])
+                if len(letters) >= 3 and letters.upper() == letters:
+                    i = b
+                    break
+            at.append(0 if n <= 1 else i)
+        if all(x is not None for x in at):
+            out["en"] = at
+            # (Tamil: from the numbered paragraph - a title has no Tamil match.)
+            en_at = [0 if n <= 1 else numbered[k] for k, n in enumerate(numbers)]
+    ta = (books.get("ta") or {}).get(code)
+    if ta:
+        j = json.loads(ta["json"])
+        paras, align = j.get("paragraphs", []), j.get("align")
+        at = []
+        for k, n in enumerate(numbers):
+            i = None
+            if n <= 1:
+                i = 0
+            elif align and en_at:
+                # After the last Tamil paragraph matched to the part before.
+                before = [t for t, e in enumerate(align) if e is not None and e < en_at[k]]
+                i = before[-1] + 1 if before else None
+                if i is not None and i >= len(paras):
+                    i = None
+                # Short lines (a song at the end of the part before) go with that part:
+                # the part starts at the next numbered paragraph.
+                if i is not None and not re.match(r"^\s*\d+\s", paras[i]):
+                    for b in range(i, min(i + 4, len(paras))):
+                        if re.match(r"^\s*\d+\s", paras[b]):
+                            i = b
+                            break
+                        if len(paras[b]) > 60:
+                            break
+            if i is None:
+                i = next((t for t, x in enumerate(paras) if re.match(r"^\s*%d\s" % n, x)), None)
+            at.append(i)
+        if all(x is not None for x in at):
+            out["ta"] = at
+    return out
+
+
+def sync_series(db, dry_run: bool, titles: dict = None, books: dict = None):
     """series.json (next to the .bat files) -> catalog/series, when it changed.
     A series with "titles_start" (e.g. ["Question", "கேள்வி"]) gets every message whose
     English or Tamil title starts with one of them (titles: code -> [titles]), so new
-    ones join it by themselves."""
+    ones join it by themselves.
+    A message preached in parts is listed once per part: "62-0318#1", "62-0318#2", with
+    "parts": {"62-0318": [1, 405]} (the paragraph number each part starts at); the app
+    opens each part at its own place ("at", worked out here for each language)."""
     path = Path(__file__).resolve().parent.parent / "series.json"
     if not path.exists():
         return
     data = json.loads(path.read_text(encoding="utf-8"))  # stops here if the file has a mistake
     for s in data:
+        parts = s.get("parts")
+        if parts and books:
+            s["at"] = {}
+            for code, numbers in parts.items():
+                at = _part_starts(code, numbers, books)
+                if at:
+                    s["at"][code] = at
+                else:
+                    print(f"Series {s.get('en')}: the parts of {code} were not found.")
         starts = s.pop("titles_start", None)
         if starts and titles:
             found = {c for c, ts in titles.items()
@@ -165,7 +238,10 @@ def sync_language(db, local, catalog_path, collection, args, label):
             changed.append(b)
         elif not cloud[code].get("z"):
             compress.append(b)  # already in the app, but not yet in the smaller (compressed) form
-    removing = [c for c in cloud if c.upper() in {r.upper() for r in args.remove}]
+    out = {r.upper() for r in args.remove}
+    if collection == "messages":  # Tamil only (the English stays)
+        out |= {r.upper() for r in args.remove_ta}
+    removing = [c for c in cloud if c.upper() in out]
     if args.prune:
         # Take out everything that is in the app but no longer in your folders.
         removing = sorted(set(removing) | (set(cloud) - set(local)))
@@ -230,6 +306,14 @@ def sync_language(db, local, catalog_path, collection, args, label):
     return new, first_publish
 
 
+# The Seven Seals (10 messages): in the app in VGR's Tamil, with MessageHub's copy beside
+# it (APP_Books\_NotUsed_Tamil_MessageHub); the reader chooses (VGR / MH beside த | EN).
+SEALS = {"63-0317M", "63-0317E", "63-0318", "63-0319", "63-0320", "63-0321", "63-0322",
+         "63-0323", "63-0324M", "63-0324E"}
+# Owner's decision (4 Dec 2026): the Seven Seals only in VGR's copy; no VGR / MH button.
+SEALS_MH_COPY = False
+
+
 def add_book(local, code, title, paragraphs, heading, name, extra=None):
     if code in local:
         print(f"WARNING: two files have code {code}; using {name}")
@@ -250,6 +334,8 @@ def main():
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--no-notify", action="store_true")
     ap.add_argument("--remove", action="append", default=[])
+    ap.add_argument("--remove-ta", action="append", default=[],
+                    help="take a Tamil message out of the app (the English stays), e.g. while it is proofread")
     ap.add_argument("--prune", action="store_true",
                     help="remove from the app every message that is not in your folders")
     ap.add_argument("--force", action="store_true", help="re-upload every book (silently)")
@@ -366,9 +452,53 @@ def main():
         if count:
             print(f"Tamil: using {count} from {source} (for messages not found earlier in the order)")
 
+    # 1b3) Read-along text: the 🔊 audio uses VGR's own Tamil text (the translation the
+    #      interpreter read) whenever APP_Books\Tamil_VGR has it. The books keep the usual
+    #      order (own Word file, then MessageHub, then VGR).
+    tamil_alt = {}
+    from_hub = {c.upper() for c, _, _, _, _, kind in tamil_parsed if kind != "vgr"}
+    vgr_folder = folder / "Tamil_VGR"
+    if vgr_folder.is_dir():
+        for f in sorted(vgr_folder.glob("*.pdf")):
+            code_m = re.match(r"^(\d{2}-\d{4}[A-Za-z]?)", f.stem)
+            if not code_m or code_m.group(1).upper() not in from_hub:
+                continue
+            code = code_m.group(1).upper()
+            try:
+                parsed = cache.parse(f, "vgr_tamil_pdf", parse_vgr_tamil_pdf)
+                if parsed and code in qa_codes:
+                    parsed = mark_questions(f, parsed, tamil=True)
+            except Exception as e:
+                print(f"  {f.name}: could not read ({e})")
+                continue
+            if not parsed:
+                continue
+            en = en_paragraphs.get(code)
+            extra = None
+            if en:
+                matched = cache.align(parsed[2], en, align_numbers)
+                if matched is None:
+                    matched = cache.align(parsed[2], en, align)
+                extra = {"align": matched}
+            add_book(tamil_alt, code, parsed[1], parsed[2], parsed[3], f.name, extra)
+        if tamil_alt:
+            print(f"Tamil: VGR text kept for the 🔊 read-along of {len(tamil_alt)} messages (the books keep their own text)")
+
     # 1c) Match Tamil paragraphs to English paragraphs (for the language switch)
     #     Your translations and VGR's: by paragraph number (they are the same as English).
     #     MessageHub: by the length and numbers in the text (its paragraphs differ).
+    #     MessageHub's Tamil keeps its own (printed) paragraph numbers; VGR's English number
+    #     of each paragraph goes with it, shown small above (hub_numbers.py).
+    from hub_numbers import vgr_labels
+    renumbered = 0
+    seals_alt = 0
+    hub = None  # MessageHub's English (for its numbers here, and its Bible links below)
+    try:
+        import messagehub_links
+        if messagehub_links.DATA.exists():
+            hub = messagehub_links.HubLinks(PROJECT / "assets" / "bible")
+    except Exception as e:
+        print(f"MessageHub's English not used ({e})")
     for code, title, paragraphs, heading, name, kind in tamil_parsed:
         en = en_paragraphs.get(code.upper())
         extra = None
@@ -377,7 +507,25 @@ def main():
             if matched is None:
                 matched = cache.align(paragraphs, en, align)
             extra = {"align": matched}
+            if kind == "messagehub" and code.upper() not in SEALS:
+                labels = vgr_labels(paragraphs, en, matched, code, hub)
+                if labels:
+                    extra["vn"] = labels
+                    renumbered += 1
+            # The Seven Seals: only VGR's copy (MessageHub's copy is no longer sent with it).
+            if SEALS_MH_COPY and code.upper() in SEALS:
+                alt = folder / "_NotUsed_Tamil_MessageHub" / f"{code}.messagehub"
+                other = cache.parse(alt, "messagehub", parse_messagehub) if alt.exists() else None
+                if other and kind != "messagehub":
+                    _c, o_title, o_paragraphs, o_heading = other
+                    extra["alt"] = {"title": o_title, "heading": o_heading, "paragraphs": list(o_paragraphs),
+                                    "align": cache.align(o_paragraphs, en, align)}
+                    seals_alt += 1
         add_book(tamil, code, title, paragraphs, heading, name, extra)
+    if renumbered:
+        print(f"Tamil (MessageHub): {renumbered} messages can show VGR's paragraph numbers (the ¶ button)")
+    if seals_alt:
+        print(f"Seven Seals: {seals_alt} messages carry MessageHub's copy too (the VGR / MH button)")
     cache.report()
     cache.save()
     print(f"Found {len(tamil)} Tamil books in {folder}")
@@ -390,7 +538,7 @@ def main():
     for books_here in (tamil, english):
         for code, b in books_here.items():
             titles.setdefault(code, []).append(b["title"])
-    sync_series(db, args.dry_run, titles)
+    sync_series(db, args.dry_run, titles, {"ta": tamil, "en": english})
     new_ta, first_ta = sync_language(db, tamil, "catalog/messages", "messages", args, "Messages")
     new_en, first_en = sync_language(db, english, "catalog/messages_en", "messages_en", args,
                                      "English messages")
@@ -406,21 +554,34 @@ def main():
         sync_search(db, lang, books, args.dry_run)
     # 2b') For each Bible verse, the message paragraphs that quote it ("Messages" on a
     #      verse in the app's Bible). Only the Bible books whose list changed are uploaded.
+    #      With MessageHub's links (messagehub_links.py --extract, once): also the verses a
+    #      paragraph speaks of without a reference, and the 🔗 beside those paragraphs.
     from verse_refs import sync_verse_refs
-    for lang, books_here, path in (("ta", tamil, "catalog/messages"), ("en", english, "catalog/messages_en")):
+    if hub is not None:
+        print("Bible links: MessageHub's links are used (matching new or changed messages ...)")
+    for lang, books_here, path in (("en", english, "catalog/messages_en"), ("ta", tamil, "catalog/messages")):
         snap = db.document(path).get()
         items = (snap.to_dict() or {}).get("items", []) if snap.exists else []
         books = {i["code"]: books_here[i["code"]] for i in items if i["code"] in books_here}
         try:
-            sync_verse_refs(db, lang, books, PROJECT / "assets" / "bible", args.dry_run)
+            sync_verse_refs(db, lang, books, PROJECT / "assets" / "bible", args.dry_run, hub=hub,
+                            en_books=english)
         except Exception as e:  # never stop a publish for this
             print(f"Bible verses quoted in the messages ({lang}): skipped ({e})")
+    if hub is not None:
+        hub.save()
     # 2b'') Where each message was preached (shown in the app's message list).
     from places import sync_places
     try:
         sync_places(db, english, tamil, en_hub_heads, args.dry_run)
     except Exception as e:  # never stop a publish for this
         print(f"Places: skipped ({e})")
+    # 2b''') The audio player: VGR's recording of each message and when each paragraph starts.
+    from audio_sync import sync_audio
+    try:
+        sync_audio(db, english, tamil, args.dry_run, books_folder=folder, tamil_alt=tamil_alt)
+    except Exception as e:  # never stop a publish for this
+        print(f"Audio: skipped ({e})")
     # 2c) The Bible's search indexes (made once; again only if the Bible files change).
     from search_index import sync_bible_search
     sync_bible_search(db, PROJECT / "assets" / "bible", args.dry_run)

@@ -21,6 +21,8 @@ import '../data/prefs.dart';
 import '../data/reader_store.dart';
 import '../data/reading_mode.dart';
 import '../widgets/page_reader.dart';
+import '../widgets/audio_bar.dart';
+import '../widgets/mini_player.dart' show readerRoutes;
 import '../widgets/reading_panel.dart';
 import 'marks_screen.dart';
 import '../models/highlight.dart';
@@ -42,6 +44,8 @@ import 'swipe.dart';
 import '../data/profile.dart';
 import '../widgets/more_menu.dart';
 import '../l10n.dart';
+import '../widgets/busy.dart';
+import '../data/tamil_choices.dart';
 
 class ReaderScreen extends StatefulWidget {
   final Message message;
@@ -65,7 +69,39 @@ class ReaderScreen extends StatefulWidget {
   State<ReaderScreen> createState() => _ReaderScreenState();
 }
 
-class _ReaderScreenState extends State<ReaderScreen> with SingleTickerProviderStateMixin {
+class _ReaderScreenState extends State<ReaderScreen> with SingleTickerProviderStateMixin, RouteAware {
+  // On screen or covered by another screen: the mini player shows only when this
+  // message's recording plays and its reader is not on screen.
+  ModalRoute<dynamic>? _route;
+
+  void _watchRoute() {
+    final r = ModalRoute.of(context);
+    if (!widget.embedded && r != null && r != _route) {
+      if (_route != null) readerRoutes.unsubscribe(this);
+      _route = r;
+      readerRoutes.subscribe(this, r);
+    }
+  }
+
+  @override
+  void didPush() => _shown();
+  @override
+  void didPopNext() => _shown();
+  @override
+  void didPushNext() => AudioEngine.instance.readerHidden(widget.message);
+
+  void _shown() {
+    final r = _route;
+    if (r != null) AudioEngine.instance.readerShown(widget.message, r);
+    _selectText();
+  }
+
+  /// This reader's text settings: English / Tamil, book mode / scrolling each keep their own
+  /// size, spacing and lining-up.
+  void _selectText() {
+    if (!widget.embedded) _ts?.select(widget.message.lang, _inPageMode);
+  }
+
   static const double _minFont = TextSettingsController.minSize;
   static const double _maxFont = TextSettingsController.maxSize;
   static const Color _searchColor = Color(0xFFFFB74D); // orange for search matches
@@ -95,7 +131,7 @@ class _ReaderScreenState extends State<ReaderScreen> with SingleTickerProviderSt
     final sel = _sel;
     if (sel == null || i < sel.p1 || i > sel.p2) return null;
     final text = widget.message.paragraphs[i];
-    final lead = RegExp(r'^\d{1,3}[.\s]\s*').firstMatch(text)?.end ?? 0;
+    final lead = RegExp(r'^\d{1,3}(?:-\d{1,3})?[.\s]\s*').firstMatch(text)?.end ?? 0;
     final s = i == sel.p1 ? sel.s1 : lead;
     final e = i == sel.p2 ? sel.e2 : text.length;
     return e > s ? (s, e) : null;
@@ -114,19 +150,48 @@ class _ReaderScreenState extends State<ReaderScreen> with SingleTickerProviderSt
   // Full screen (like Kindle): the top bar slides away while reading.
   bool _immersive = false;
   double _barHeight = 0; // height of the top bar (incl. the phone's status bar), when shown
+  // Scrolling: only the bars are drawn again when they come and go (not the whole message),
+  // so the text keeps moving smoothly.
+  final _barsHidden = ValueNotifier<bool>(false);
+  // The phone's status bar goes only once the text has stopped moving (hiding it makes the
+  // phone lay the screen out again, which would show as a small stop while scrolling).
+  Timer? _sysTimer;
+  bool _sysHidden = false;
 
   void _setImmersive(bool on) {
     if (on == _immersive || widget.embedded) return;
-    setState(() => _immersive = on);
+    _immersive = on;
+    _barsHidden.value = on;
+    if (_inPageMode) setState(() {}); // (pages: the whole page view changes)
     // Also hide the phone's status bar (not in the split view: the other half needs it).
-    if (!appSplitOpen.value) {
-      SystemChrome.setEnabledSystemUIMode(on ? SystemUiMode.immersiveSticky : SystemUiMode.edgeToEdge);
+    if (appSplitOpen.value) return;
+    _sysTimer?.cancel();
+    if (on && !_inPageMode) {
+      _sysTimer = Timer(const Duration(milliseconds: 450), () => _systemBars(true));
+    } else {
+      _systemBars(on);
     }
+  }
+
+  void _systemBars(bool hide) {
+    if ((hide && (!mounted || !_immersive)) || hide == _sysHidden) return;
+    _sysHidden = hide;
+    SystemChrome.setEnabledSystemUIMode(hide ? SystemUiMode.immersiveSticky : SystemUiMode.edgeToEdge);
   }
 
   /// Scrolling down hides the bars (full screen); scrolling up shows them.
   bool _onScrollForBars(ScrollNotification n) {
+    // Still moving (dragged or flung): the status bar waits until it stops.
+    final waiting = _sysTimer;
+    if (n.depth == 0 && n is ScrollUpdateNotification && waiting != null && waiting.isActive) {
+      waiting.cancel();
+      _sysTimer = Timer(const Duration(milliseconds: 450), () => _systemBars(true));
+    }
     if (n.depth == 0 && n is ScrollUpdateNotification && n.dragDetails != null) {
+      _userDragAt = DateTime.now();
+      // While the audio plays, the reader's own scrolling stops the text following it; an
+      // arrow (↑ / ↓) then takes them back to the words being spoken.
+      if (_audio?.playing ?? false) _detached = true;
       final d = n.scrollDelta ?? 0;
       // Scrolling down goes full screen; scrolling up brings the title bar and Back again.
       if (d > 4 && n.metrics.pixels > 40) _setImmersive(true);
@@ -168,6 +233,126 @@ class _ReaderScreenState extends State<ReaderScreen> with SingleTickerProviderSt
   Timer? _saveTimer;
   int? _resumeToken;
 
+  // ---- Audio (scrolling only): the bar at the bottom; while playing, the text follows ----
+  AudioController? _audio;
+  Timer? _followTimer;
+  DateTime _userDragAt = DateTime.fromMillisecondsSinceEpoch(0);
+  bool _wasPlaying = false;
+  /// The reader scrolled away from the words being spoken (while the audio plays).
+  bool _detached = false;
+  /// Where the words being spoken are from here: -1 above (↑), 1 below (↓), 0 on screen.
+  final _away = ValueNotifier<int>(0);
+
+  /// ↑ / ↓ pressed: back to the words being spoken, and follow them again.
+  void _backToSpoken() {
+    _detached = false;
+    _away.value = 0;
+    _userDragAt = DateTime.fromMillisecondsSinceEpoch(0);
+    _followAudio();
+  }
+  /// The sentence being spoken: (paragraph, start, end). While the audio plays, it is
+  /// shown in the full text colour and all the rest is greyed.
+  final _speaking = ValueNotifier<(int, int, int)?>(null);
+
+  /// A Tamil message without a Tamil recording: no player at all.
+  bool get _noPlayer => widget.message.lang != 'en' && _audio?.status == AudioStatus.none;
+  bool _wasNoPlayer = false;
+
+  void _onAudio() {
+    if (!mounted) return;
+    if (_noPlayer != _wasNoPlayer) setState(() => _wasNoPlayer = _noPlayer);
+    final playing = _audio?.playing ?? false;
+    if (playing == _wasPlaying) return;
+    _wasPlaying = playing;
+    if (playing) {
+      _setImmersive(true); // the bars go away; the text moves by itself
+      _followTimer ??= Timer.periodic(const Duration(milliseconds: 300), (_) => _followAudio());
+    } else {
+      _followTimer?.cancel();
+      _followTimer = null;
+      _speaking.value = null; // the text is all normal again
+      _detached = false;
+      _away.value = 0;
+      _setImmersive(false); // paused: the bar (and the title) come back
+    }
+    setState(() {});
+  }
+
+  /// Play from the paragraph at the top of the screen (the first time), else where it stopped.
+  void _playAudio() {
+    _userDragAt = DateTime.fromMillisecondsSinceEpoch(0);
+    _detached = false;
+    _away.value = 0;
+    _audio?.start(_scroll.hasClients ? _currentParagraph() : null).then((_) {
+      // Wherever the reader had scrolled to: go to the words being spoken now.
+      WidgetsBinding.instance.addPostFrameCallback((_) => _followAudio());
+    });
+  }
+
+  /// Like turning a page: the text stays still while the words being spoken are on the
+  /// screen; when they reach the bottom (that screen has been read), the next lines are
+  /// brought up to the top. The reader's own scrolling wins for a few seconds.
+  bool _turning = false;
+  void _followAudio() {
+    if (!mounted || !_scroll.hasClients || _inPageMode) return;
+    final now = _audio?.speakingNow();
+    if (now != _speaking.value) _speaking.value = now;
+    if (_turning) return;
+    final where = _audio?.whereNow();
+    if (where == null) return;
+    final p = now?.$1 ?? where.$1;
+    if (p < 0 || p >= _keys.length) return;
+    final box = _keys[p].currentContext?.findRenderObject();
+    if (box is! RenderBox || !box.attached) {
+      if (_detached) {
+        _away.value = p < _currentParagraph() ? -1 : 1; // far away: only the arrow
+        return;
+      }
+      _scrollNear(p); // a long book is built only around the screen
+      return;
+    }
+    final viewport = _scroll.position.context.storageContext.findRenderObject();
+    if (viewport is! RenderBox) return;
+    final view = _scroll.position.viewportDimension;
+    // Where the spoken words are in the paragraph (by letters for a sentence, else by time).
+    final len = widget.message.paragraphs[p].length;
+    final double from, to;
+    if (now != null && len > 0) {
+      from = now.$2 / len;
+      to = now.$3 / len;
+    } else {
+      from = to = where.$2;
+    }
+    final top0 = viewport.localToGlobal(Offset.zero).dy;
+    final yTop = box.localToGlobal(Offset(0, box.size.height * from)).dy - top0;
+    final yEnd = box.localToGlobal(Offset(0, box.size.height * to)).dy - top0;
+    final line = _fontSize * 1.9;
+    final topInset = _immersive ? 0.0 : _barHeight; // (the title bar, when shown, lies over the text)
+    final bottom = view - 100; // (above the audio bar, when shown)
+    if (_detached) {
+      // The reader is looking elsewhere: show which way the spoken words are; scrolled
+      // back to them, the text follows again.
+      if (yEnd < topInset) {
+        _away.value = -1;
+      } else if (yTop > bottom) {
+        _away.value = 1;
+      } else {
+        _away.value = 0;
+        if (DateTime.now().difference(_userDragAt) > const Duration(seconds: 2)) _detached = false;
+      }
+      return;
+    }
+    if (yEnd <= bottom && yTop >= topInset) return; // still on this screen: leave the text still
+    final target = (_scroll.offset + yTop - line - topInset)
+        .clamp(_scroll.position.minScrollExtent, _scroll.position.maxScrollExtent)
+        .toDouble();
+    if ((target - _scroll.offset).abs() < 2) return;
+    _turning = true;
+    _scroll
+        .animateTo(target, duration: const Duration(milliseconds: 450), curve: Curves.easeInOut)
+        .whenComplete(() => _turning = false);
+  }
+
   @override
   void initState() {
     super.initState();
@@ -183,6 +368,7 @@ class _ReaderScreenState extends State<ReaderScreen> with SingleTickerProviderSt
       if (mounted && _inPageMode) _setImmersive(true);
     });
     if (!widget.embedded) VolumeKeys.attach(_onVolumeKey);
+    if (!widget.embedded) _audio = AudioController(widget.message)..addListener(_onAudio);
     // ⋮ → History: this message was opened.
     ReadingProgress.instance.opened(widget.message.storageId, widget.message.lang, widget.message.code);
     WidgetsBinding.instance.addPostFrameCallback((_) => _updateProgress());
@@ -282,6 +468,7 @@ class _ReaderScreenState extends State<ReaderScreen> with SingleTickerProviderSt
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    _watchRoute();
     final half = SplitHalf.of(context);
     if (half != null && _readAlong == null && !widget.embedded) {
       _half = half;
@@ -299,6 +486,7 @@ class _ReaderScreenState extends State<ReaderScreen> with SingleTickerProviderSt
       _ts = c;
       c.addListener(_textChanged);
       _fontSize = c.value.size;
+      _selectText();
     }
   }
 
@@ -370,16 +558,27 @@ class _ReaderScreenState extends State<ReaderScreen> with SingleTickerProviderSt
 
   @override
   void dispose() {
+    if (_route != null) {
+      readerRoutes.unsubscribe(this);
+      AudioEngine.instance.readerClosed(widget.message, _route);
+    }
     HighlightEvents.instance.removeListener(_onHighlightsDeleted);
-    if (_immersive && !appSplitOpen.value) {
+    _sysTimer?.cancel();
+    if (_sysHidden && !appSplitOpen.value) {
       SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     }
+    _barsHidden.dispose();
     // Leaving quickly: save the place now (the timed save would be cancelled).
     if (_saveTimer?.isActive ?? false) {
       _saveTimer!.cancel();
       _saveNow(closing: true);
     }
     VolumeKeys.detach(_onVolumeKey);
+    _followTimer?.cancel();
+    _audio?.removeListener(_onAudio);
+    _audio?.dispose();
+    _speaking.dispose();
+    _away.dispose();
     _progress.dispose();
     final token = _resumeToken;
     if (token != null) ResumeTracker.closed(token);
@@ -397,7 +596,6 @@ class _ReaderScreenState extends State<ReaderScreen> with SingleTickerProviderSt
   }
 
   Future<void> _load() async {
-    final size = ts.value.size;
     var hls = await _store.loadHighlights(widget.message.storageId);
     // If the message was corrected since the highlights were made, put them back on their words.
     final fixed = Highlight.reanchor(hls, widget.message.paragraphs);
@@ -418,13 +616,14 @@ class _ReaderScreenState extends State<ReaderScreen> with SingleTickerProviderSt
     _remember(start);
     if (!mounted) return;
     setState(() {
-      _fontSize = size;
+      _fontSize = ts.value.size; // (the size of this language / way of reading, chosen meanwhile)
       _highlights = hls;
     });
     // The same message in the other language (for the switch and copying marks): after
     // the message is on the screen, so opening is not held up by it.
     Future<void>.delayed(const Duration(milliseconds: 400), _loadOther);
     _findScripture();
+    _findVerseLinks();
     final q = widget.searchQuery;
     if (q != null && q.trim().isNotEmpty) {
       _applySearch(q, jumpTo: widget.initialParagraph);
@@ -463,10 +662,11 @@ class _ReaderScreenState extends State<ReaderScreen> with SingleTickerProviderSt
     });
   }
 
-  // (Not used now: the 🔗 beside paragraphs is turned off.)
-  // ignore: unused_element
+  /// The verses each paragraph speaks of (as MessageHub links them, and the references
+  /// found on the PC): the 🔗 beside those paragraphs.
   Future<void> _findVerseLinks() async {
     final m = widget.message;
+    if (m.copy != null) return; // (the links are counted in the other copy's paragraphs)
     final links = await VerseRefs.instance.forMessage(m.lang, m.code);
     if (mounted && links.isNotEmpty) setState(() => _verseLinks = links);
   }
@@ -482,11 +682,33 @@ class _ReaderScreenState extends State<ReaderScreen> with SingleTickerProviderSt
     return out.toList()..sort();
   }
 
-  /// Room left of the text for the 🔗 of paragraphs that quote the Bible.
-  static const double _gutter = 0; // (the 🔗 beside paragraphs is turned off: 16 to show it)
+  /// Room left of the text for the 🔗 of paragraphs that quote the Bible (the text itself
+  /// stays where it was: the page's left margin is that much smaller).
+  static const double _gutter = 20;
 
-  /// The 🔗 beside paragraph [i] (empty room when it quotes no verse).
-  Widget _linkMark(int i, double fontSize) {
+  /// 🔗 and how many verses a paragraph speaks of, on one line (like after the verses in
+  /// the Bible), in the theme's colour; made smaller if a number is too wide for the margin.
+  Widget _countMark(int n) {
+    final color = Theme.of(context).colorScheme.primary;
+    return FittedBox(
+      fit: BoxFit.scaleDown,
+      alignment: Alignment.centerLeft,
+      child: Row(mainAxisSize: MainAxisSize.min, children: [
+        Icon(Icons.link, size: 12, color: color),
+        Text('$n',
+            style: TextStyle(
+                fontSize: 10,
+                height: 1.1,
+                fontWeight: FontWeight.w600,
+                color: color,
+                fontFeatures: const [FontFeature.tabularFigures()])),
+      ]),
+    );
+  }
+
+  /// The 🔗 and count beside paragraph [i] of the verses it speaks of (empty room when
+  /// none). The whole margin beside the first lines answers a tap, not just the box.
+  Widget _linkMark(int i, double fontSize, {bool page = false}) {
     final has = (_verseLinks[i]?.isNotEmpty ?? false) || (_refs[i]?.isNotEmpty ?? false);
     if (_gutter == 0 || !has || widget.message.heads.containsKey(i)) return const SizedBox(width: _gutter);
     final line = fontSize * ts.value.lineHeight;
@@ -494,14 +716,19 @@ class _ReaderScreenState extends State<ReaderScreen> with SingleTickerProviderSt
       behavior: HitTestBehavior.opaque,
       onTap: () => showParagraphVerses(context, _versesOf(i),
           lang: widget.message.lang, paragraphLabel: _paraLabel(i)),
-      child: SizedBox(
-        width: _gutter,
-        height: math.max(line, 24),
-        child: Align(
-          alignment: Alignment(-0.6, line >= 24 ? 0 : -1),
-          child: Icon(Icons.link, size: 14, color: Theme.of(context).colorScheme.primary.withValues(alpha: 0.75)),
-        ),
-      ),
+      // (Pages: no taller than the line, so the page cut stays exact.)
+      child: page
+          ? SizedBox(
+              width: _gutter,
+              height: line,
+              child: Align(alignment: Alignment.topLeft, child: _countMark(_versesOf(i).length)))
+          : SizedBox(
+              width: _gutter,
+              height: math.max(line * 2, 56),
+              child: Align(
+                  alignment: Alignment.topLeft,
+                  child: Padding(padding: EdgeInsets.only(top: line * 0.25), child: _countMark(_versesOf(i).length))),
+            ),
     );
   }
 
@@ -558,9 +785,11 @@ class _ReaderScreenState extends State<ReaderScreen> with SingleTickerProviderSt
     _scroll.animateTo(target, duration: const Duration(milliseconds: 260), curve: Curves.easeOut);
   }
 
-  /// Volume down = next page, volume up = previous page (only while this message is on top).
+  /// Volume down = next page, volume up = previous page (book mode, this message on top).
   bool _onVolumeKey(bool down) {
     if (!mounted || !(ModalRoute.of(context)?.isCurrent ?? false)) return false;
+    // Book mode only: while scrolling, the keys change the volume (e.g. of the audio).
+    if (!_inPageMode) return false;
     _turnPage(down ? 1 : -1);
     return true;
   }
@@ -639,7 +868,7 @@ class _ReaderScreenState extends State<ReaderScreen> with SingleTickerProviderSt
   /// The first line of a paragraph without a number starts a little in, as in printed
   /// books (a numbered paragraph starts with its number, as before).
   TextSpan _indent() => const TextSpan(text: paragraphIndent);
-  static final _numberedRe = RegExp(r'^\s*\d{1,4}[.)]?(\s|$)');
+  static final _numberedRe = RegExp(r'^\s*\d{1,4}(?:-\d{1,4})?[.)]?(\s|$)');
   bool _wantsIndent(String text) => !_numberedRe.hasMatch(text);
 
   /// A book's heading: bold, centred (see the callers), a little bigger for chapters.
@@ -669,7 +898,7 @@ class _ReaderScreenState extends State<ReaderScreen> with SingleTickerProviderSt
       }
       // A question (Q&A): "236. What does…" -> "Q.236 What does…".
       final text = level == 4
-          ? m.paragraphs[i].replaceFirstMapped(RegExp(r'^(?:\d+\s\s)?(\d{1,4})\.\s*'), (q) => 'Q.${q[1]} ')
+          ? m.paragraphs[i].replaceFirstMapped(RegExp(r'^(?:\d+(?:-\d+)?\s\s)?(\d{1,4})\.\s*'), (q) => 'Q.${q[1]} ')
           : m.paragraphs[i];
       entries.add((i, level, text));
     }
@@ -854,8 +1083,11 @@ class _ReaderScreenState extends State<ReaderScreen> with SingleTickerProviderSt
     Navigator.of(context).pushReplacement(slideRoute(ReaderScreen(message: next), forward: step > 0));
   }
 
-  /// Opens Tamil above / English below, at the paragraph being read.
-  Future<void> _openBoth() async {
+  /// Opens Tamil above / English below, at the paragraph being read (a loading circle
+  /// meanwhile).
+  Future<void> _openBoth() => whileBusy(context, _doOpenBoth, opensScreen: true);
+
+  Future<void> _doOpenBoth() async {
     final other = _otherMessage;
     if (other == null) return;
     final ta = widget.message.lang == 'en' ? other : widget.message;
@@ -871,8 +1103,11 @@ class _ReaderScreenState extends State<ReaderScreen> with SingleTickerProviderSt
     ));
   }
 
-  /// Opens the same message in the other language, at the matching paragraph.
-  Future<void> _switchLanguage() async {
+  /// Opens the same message in the other language, at the matching paragraph (a loading
+  /// circle meanwhile).
+  Future<void> _switchLanguage() => whileBusy(context, _doSwitchLanguage, opensScreen: true);
+
+  Future<void> _doSwitchLanguage() async {
     final other = _other;
     if (other == null) return;
     final message = await Library.instance.message(other);
@@ -902,6 +1137,8 @@ class _ReaderScreenState extends State<ReaderScreen> with SingleTickerProviderSt
       target ??= (here * message.paragraphs.length / widget.message.paragraphs.length).floor();
       target = target.clamp(0, message.paragraphs.length - 1).toInt();
     }
+    // Tamil ↔ English: the audio of this one stops (the other language has its own).
+    _audio?.pause();
     await messageLang.set(other.lang);
     if (!mounted) return;
     Navigator.of(context).pushReplacement(PageRouteBuilder(
@@ -937,7 +1174,8 @@ class _ReaderScreenState extends State<ReaderScreen> with SingleTickerProviderSt
           children: markedSpans(m.paragraphs[i], _highlights.where((h) => h.paragraph == i),
               chosenColor: Colors.transparent),
         ),
-        align: head == null || head == 4 ? TextAlign.left : TextAlign.center,
+        // Lined up on both sides, like book mode.
+        align: head == null || head == 4 ? TextAlign.justify : TextAlign.center,
       ));
     }
     await PdfExport.saveWithMessages(
@@ -1060,7 +1298,7 @@ class _ReaderScreenState extends State<ReaderScreen> with SingleTickerProviderSt
   int _paraNumber(int p) {
     final paras = widget.message.paragraphs;
     for (var k = p; k >= 0; k--) {
-      final m = RegExp(r'^(\d{1,3})[.\s]').firstMatch(paras[k]);
+      final m = RegExp(r'^(\d{1,3})(?:-\d{1,3})?[.\s]').firstMatch(paras[k]);
       if (m != null) return int.parse(m.group(1)!);
     }
     return p + 1;
@@ -1178,7 +1416,7 @@ class _ReaderScreenState extends State<ReaderScreen> with SingleTickerProviderSt
   /// Splits a paragraph into runs: marks (colour / bold / underline), search matches,
   /// the line chosen by tapping, and plain text.
   /// The words of a paragraph with their marks; [from] / [to]: only that part (page mode).
-  List<TextSpan> _spansFor(int paragraph, String text, [int from = 0, int? to]) {
+  List<TextSpan> _spansFor(int paragraph, String text, [int from = 0, int? to, Color? spokenColor]) {
     final n = text.length;
     final stop = math.min(n, to ?? n);
     final colors = List<Color?>.filled(n, null);
@@ -1210,6 +1448,18 @@ class _ReaderScreenState extends State<ReaderScreen> with SingleTickerProviderSt
         chosen[k] = true;
       }
     }
+    final spoken = List<bool>.filled(n, false);
+    final sp = _speaking.value;
+    if (sp != null && sp.$1 == paragraph) {
+      for (var k = math.max(0, sp.$2); k < math.min(n, sp.$3); k++) {
+        spoken[k] = true;
+      }
+    }
+    // VGR's paragraph number shown instead of MessageHub's (the button beside த | EN): the
+    // MessageHub number stays in the text but is not drawn, and VGR's is put in front of
+    // it in look-alike digits that are not part of the text (so marks and taps stay right).
+    final vgrLabel = from == 0 ? _vgrLabel(paragraph) : null;
+    final hideUpTo = vgrLabel == null ? 0 : (RegExp(r'^\d{1,3}').firstMatch(text)?.end ?? 0);
     final link = List<bool>.filled(n, false);
     for (final r in _refs[paragraph] ?? const <ScriptureRef>[]) {
       for (var k = math.max(0, r.start); k < math.min(n, r.end); k++) {
@@ -1223,22 +1473,38 @@ class _ReaderScreenState extends State<ReaderScreen> with SingleTickerProviderSt
         bold[a] == bold[b] &&
         under[a] == under[b] &&
         chosen[a] == chosen[b] &&
+        spoken[a] == spoken[b] &&
         link[a] == link[b];
 
     final spans = <TextSpan>[];
+    if (vgrLabel != null && hideUpTo > 0) {
+      spans.add(TextSpan(text: drawnNumber(vgrLabel), style: TextStyle(fontSize: _fontSize * 0.8)));
+    }
     var runStart = from;
     for (var k = from + 1; k <= stop; k++) {
+      if (hideUpTo > 0 && k == hideUpTo && runStart < hideUpTo) {
+        spans.add(TextSpan(
+            text: text.substring(runStart, k),
+            style: const TextStyle(fontSize: 0.01, color: Color(0x00000000), letterSpacing: 0)));
+        runStart = k;
+        continue;
+      }
       if (k == stop || !same(k, runStart)) {
         final c = colors[runStart];
         final isLink = link[runStart];
-        final plain = c == null && !bold[runStart] && !under[runStart] && !chosen[runStart] && !isLink;
+        final plain =
+            c == null && !bold[runStart] && !under[runStart] && !chosen[runStart] && !isLink &&
+                !(spoken[runStart] && spokenColor != null);
         spans.add(TextSpan(
           text: text.substring(runStart, k),
           style: plain
               ? null
               : TextStyle(
-                  backgroundColor: c ?? (chosen[runStart] ? chosenColor : null),
-                  color: c != null ? Colors.black : (isLink ? linkColor : null),
+                  backgroundColor:
+                      c ?? (chosen[runStart] ? chosenColor : null),
+                  color: c != null
+                      ? Colors.black
+                      : (isLink ? linkColor : (spoken[runStart] && spokenColor != null ? spokenColor : null)),
                   fontWeight: bold[runStart] ? FontWeight.w800 : null,
                   decoration: under[runStart] || chosen[runStart] || isLink ? TextDecoration.underline : null,
                   decorationColor: isLink && !under[runStart] && !chosen[runStart] ? linkColor : null,
@@ -1409,12 +1675,19 @@ class _ReaderScreenState extends State<ReaderScreen> with SingleTickerProviderSt
           onLongPressEnd: (d) => _selectEnd(),
           // Highlights look drawn with a marker pen.
           // Justified: laid out like a printed book (even spaces, no big holes).
-          child: LayoutBuilder(builder: (context, box) {
+          child: _SpeakWatch(index: index, speaking: _speaking, builder: (context) => LayoutBuilder(builder: (context, box) {
             final head = widget.message.heads[index];
+            var style = _headStyle(ts.value.style(context, widget.message.lang, textColor, fontSize: _fontSize), head);
+            // While the audio plays: everything greyed, the sentence being spoken in full colour.
+            final full = style.color ?? textColor;
+            final listening = _speaking.value != null;
+            if (listening) style = style.copyWith(color: full.withValues(alpha: 0.32));
             final span = TextSpan(
-              style: _headStyle(
-                  ts.value.style(context, widget.message.lang, textColor, fontSize: _fontSize), head),
-              children: [if (head == null && _wantsIndent(text)) _indent(), ..._spansFor(index, text)],
+              style: style,
+              children: [
+                if (head == null && _wantsIndent(text)) _indent(),
+                ..._spansFor(index, text, 0, null, listening ? full : null),
+              ],
             );
             final align = head != null && head != 4 ? TextAlign.center : ts.value.align;
             final book = align == TextAlign.justify
@@ -1425,11 +1698,18 @@ class _ReaderScreenState extends State<ReaderScreen> with SingleTickerProviderSt
               span: book ?? span,
               builder: (s) => Text.rich(key: key, s, textAlign: book != null ? TextAlign.start : align),
             );
-          }),
+          })),
         );
       }),
     ))),
     ]);
+  }
+
+  /// VGR's paragraph number of paragraph [i], when the reader chose VGR's numbers (the
+  /// button beside த | EN) and this is a MessageHub book with its own printed numbers.
+  String? _vgrLabel(int i) {
+    // Not used now: the numbers of the book the message comes from are always shown.
+    return null;
   }
 
   // ---------------- pinch to zoom ----------------
@@ -1523,7 +1803,7 @@ class _ReaderScreenState extends State<ReaderScreen> with SingleTickerProviderSt
           child: _lazyList
               ? ListView.builder(
                   controller: _scroll,
-                  padding: EdgeInsets.fromLTRB(20 - _gutter, 16 + (widget.embedded ? 0 : _barHeight), 24, 48),
+                  padding: EdgeInsets.fromLTRB(20 - _gutter, 16 + (widget.embedded ? 0 : _barHeight), 24, _audio == null || _noPlayer ? 48 : 120),
                   cacheExtent: 2500, // a few screens ready above and below
                   itemCount: m.paragraphs.length + 1,
                   itemBuilder: (_, k) => k == 0
@@ -1535,7 +1815,7 @@ class _ReaderScreenState extends State<ReaderScreen> with SingleTickerProviderSt
               : SingleChildScrollView(
             controller: _scroll,
             // Room at the top for the bar that lies over the text.
-            padding: EdgeInsets.fromLTRB(20 - _gutter, 16 + (widget.embedded ? 0 : _barHeight), 24, 48),
+            padding: EdgeInsets.fromLTRB(20 - _gutter, 16 + (widget.embedded ? 0 : _barHeight), 24, _audio == null || _noPlayer ? 48 : 120),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
@@ -1580,30 +1860,87 @@ class _ReaderScreenState extends State<ReaderScreen> with SingleTickerProviderSt
           children: [
             Positioned.fill(child: _body(m, textColor)),
             // The top bar: slides up out of view in full screen.
-            AnimatedPositioned(
-              duration: const Duration(milliseconds: 220),
-              curve: Curves.easeOut,
-              left: 0,
-              right: 0,
-              top: _immersive ? -_barHeight - 4 : 0,
-              height: _barHeight,
-              child: bar,
+            ValueListenableBuilder<bool>(
+              valueListenable: _barsHidden,
+              builder: (_, hidden, __) => AnimatedPositioned(
+                duration: const Duration(milliseconds: 220),
+                curve: Curves.easeOutCubic,
+                left: 0,
+                right: 0,
+                top: hidden ? -_barHeight - 4 : 0,
+                height: _barHeight,
+                child: RepaintBoundary(child: bar),
+              ),
             ),
-            // A thin line at the bottom: how far the message is read.
+            // A thin line at the bottom: how far the message is read (not with the audio
+            // player: not under its bar, nor while it plays).
             Positioned(
               left: 0,
               right: 0,
               bottom: 0,
-              child: ValueListenableBuilder<double>(
-                valueListenable: _progress,
-                builder: (_, p, __) => LinearProgressIndicator(
-                  value: p,
-                  minHeight: 2.5,
-                  backgroundColor: Colors.transparent,
-                  color: theme.colorScheme.primary.withValues(alpha: 0.7),
-                ),
+              child: ListenableBuilder(
+                listenable: Listenable.merge([_barsHidden, if (_audio != null) _audio!]),
+                builder: (_, __) => _audio == null || _noPlayer || (_barsHidden.value && !_audio!.playing)
+                    ? ValueListenableBuilder<double>(
+                        valueListenable: _progress,
+                        builder: (_, p, __) => LinearProgressIndicator(
+                          value: p,
+                          minHeight: 2.5,
+                          backgroundColor: Colors.transparent,
+                          color: theme.colorScheme.primary.withValues(alpha: 0.7),
+                        ),
+                      )
+                    : const SizedBox(height: 2.5),
               ),
             ),
+            // Scrolled away while the audio plays: ↑ / ↓ back to the words being spoken.
+            // (Always a Positioned: a plain child would make the Stack take its size.)
+            if (_audio != null && !_noPlayer)
+              ValueListenableBuilder<bool>(
+                valueListenable: _barsHidden,
+                builder: (context, hidden, arrow) => Positioned(
+                  right: 16,
+                  bottom: (!hidden && _sel == null && _query.isEmpty ? 90 : 24) + MediaQuery.paddingOf(context).bottom,
+                  child: arrow!,
+                ),
+                child: ValueListenableBuilder<int>(
+                  valueListenable: _away,
+                  builder: (_, away, __) => away == 0 || _inPageMode
+                      ? const SizedBox.shrink()
+                      : Material(
+                          color: theme.colorScheme.primary,
+                          shape: const CircleBorder(),
+                          elevation: 4,
+                          child: InkWell(
+                            customBorder: const CircleBorder(),
+                            onTap: _backToSpoken,
+                            child: Padding(
+                              padding: const EdgeInsets.all(12),
+                              child: Icon(
+                                away < 0 ? Icons.arrow_upward_rounded : Icons.arrow_downward_rounded,
+                                color: theme.colorScheme.onPrimary,
+                                size: 28,
+                              ),
+                            ),
+                          ),
+                        ),
+                ),
+              ),
+            // The audio bar: comes and goes with the title bar (playing hides both; scrolling
+            // back brings them, with ⏸ and ±10 s, while it keeps playing).
+            if (_audio != null && !_noPlayer)
+              ValueListenableBuilder<bool>(
+                valueListenable: _barsHidden,
+                builder: (_, hidden, player) => AnimatedPositioned(
+                  duration: const Duration(milliseconds: 220),
+                  curve: Curves.easeOutCubic,
+                  left: 0,
+                  right: 0,
+                  bottom: !hidden && _sel == null && _query.isEmpty ? 0 : -140,
+                  child: player!,
+                ),
+                child: RepaintBoundary(child: AudioBar(audio: _audio!, onPlay: _playAudio)),
+              ),
             // Chosen words (long press): magnifier and the toolbar above them (no handles
             // while scrolling).
             ..._selectionLayers(theme, handles: false),
@@ -1631,6 +1968,8 @@ class _ReaderScreenState extends State<ReaderScreen> with SingleTickerProviderSt
   /// Page mode switched on / off (or its settings changed) in ⋮ → Advanced settings.
   void _onPageModeChanged() {
     if (!mounted) return;
+    _selectText();
+    if (pageMode.value.on) _audio?.pause(); // the audio player is for scrolling only
     if (pageMode.value.on) {
       _pageStart = _scroll.hasClients ? _currentParagraph() : _pageParagraph;
       setState(() {});
@@ -1650,7 +1989,7 @@ class _ReaderScreenState extends State<ReaderScreen> with SingleTickerProviderSt
         .where((h) => h.style == MarkStyle.bold)
         .map((h) => Object.hash(h.paragraph, h.start, h.end)));
     final key = '${m.storageId}|$_fontSize|${textColor.toARGB32()}|${ts.value.family(m.lang)}|'
-        '${ts.value.lineHeight}|${ts.value.justify}|${ts.value.color}|$boldMarks';
+        '${ts.value.lineHeight}|${ts.value.justify}|${ts.value.color}|$boldMarks|${paragraphNumbers.value}';
     if (key == _blocksKey && _blocks != null) return _blocks!;
     final body = ts.value.style(context, m.lang, textColor, fontSize: _fontSize);
     final blocks = <PageBlock>[];
@@ -1792,7 +2131,7 @@ class _ReaderScreenState extends State<ReaderScreen> with SingleTickerProviderSt
   String _paraLabel(int index) {
     final ps = widget.message.paragraphs;
     if (index < 0 || index >= ps.length) return '${index + 1}';
-    final m = RegExp(r'^\s*(\d{1,4})').firstMatch(ps[index]);
+    final m = RegExp(r'^\s*(\d{1,4}(?:-\d{1,4})?)').firstMatch(ps[index]);
     return m?.group(1) ?? '${index + 1}';
   }
 
@@ -2431,6 +2770,16 @@ class _ReaderScreenState extends State<ReaderScreen> with SingleTickerProviderSt
                 _forEachSelected(_unmark);
                 setState(() => _sel = null);
               }),
+            // Audio on the phone: play from the chosen line (first in the bar).
+            if (!_inPageMode && (_audio?.canPlay ?? false) && (_audio?.timed ?? false))
+              tool(Icons.play_arrow_rounded, say('இங்கிருந்து கேள்', 'Play from here'), () {
+                final sel = _sel;
+                if (sel == null) return;
+                setState(() => _sel = null);
+                _userDragAt = DateTime.fromMillisecondsSinceEpoch(0);
+                _detached = false;
+                _audio!.startAt(sel.p1, sel.s1);
+              }),
             tool(Icons.circle, say('ஹைலைட்', 'Highlight'), () => setState(() => _toolbarColours = true)),
             tool(Icons.format_bold, say('தடித்த', 'Bold'), () => _applyToSelection(MarkStyle.bold)),
             tool(Icons.note_add_outlined, say('குறிப்பு', 'Note'), _sendSelectionToNotes),
@@ -2544,11 +2893,11 @@ class _ReaderScreenState extends State<ReaderScreen> with SingleTickerProviderSt
     );
   }
 
-  /// The top bar (the same in pages and in scrolling): Search, Bible, MyNotes, அ / T
-  /// (text and layout), ⋮; under them the title, and the Tamil / English switch.
+  /// The top bar (the same in pages and in scrolling): Search, Bible, MyNotes, ⋮
+  /// (with Text & background inside); under them the title, and the Tamil / English switch.
   (AppBar, double) _topBar(Message m, ThemeData theme) {
     const titleRow = 58.0; // room for tall Tamil letters
-    final hasLangSwitch = !(_other == null || appProfile.englishOnly);
+    final hasLangSwitch = !(_other == null || appProfile.oneLanguage);
     final en = m.lang == 'en' || appProfile.englishOnly;
     final height =
         MediaQuery.paddingOf(context).top + kToolbarHeight + titleRow + (hasLangSwitch ? 52 : 0);
@@ -2565,14 +2914,11 @@ class _ReaderScreenState extends State<ReaderScreen> with SingleTickerProviderSt
           icon: const Icon(Icons.sticky_note_2_outlined),
           onPressed: () => openNotes(context),
         ),
-        // அ (Tamil) / T (English): font, size, page colour, layout — shows at once.
-        IconButton(
-          tooltip: en ? 'Text' : 'எழுத்து',
-          icon: Text(en ? 'T' : 'அ', style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w600)),
-          onPressed: () => showReadingPanel(context, lang: m.lang),
-        ),
+        // ⋮ — its first item "எழுத்து & பின்னணி / Text & background" opens the font, size,
+        // colour and layout panel (it was the அ / T button).
         MoreMenu(
           lang: m.lang,
+          onTextPanel: () => showReadingPanel(context, lang: m.lang),
           onPdf: _savePdf,
           showNotes: false,
           scrolling: !pageMode.value.on,
@@ -2634,7 +2980,10 @@ class _ReaderScreenState extends State<ReaderScreen> with SingleTickerProviderSt
             if (hasLangSwitch)
               SizedBox(
                 height: 52,
-                child: MessageLangSwitch(value: m.lang, onChanged: (_) => _switchLanguage()),
+                child: Row(children: [
+                  Expanded(child: MessageLangSwitch(value: m.lang, onChanged: (_) => _switchLanguage())),
+                  if (_choiceButton(m, theme) case final b?) Padding(padding: const EdgeInsets.only(right: 12), child: b),
+                ]),
               ),
           ],
         ),
@@ -2642,6 +2991,39 @@ class _ReaderScreenState extends State<ReaderScreen> with SingleTickerProviderSt
     );
     return (bar, height);
   }
+
+  // Not shown now: paragraph numbers are always the ones of the book the message comes
+  // from, and the Seven Seals are always VGR's copy (owner's decision, 4 Dec 2026).
+  Widget? _choiceButton(Message m, ThemeData theme) => null;
+
+  /// MessageHub's printed paragraph numbers, or VGR's (a loading circle meanwhile).
+  Future<void> _setNumbers(String v) => whileBusy(context, () async {
+        await paragraphNumbers.set(v);
+        _blocks = null; // (pages laid out again)
+        if (mounted) setState(() {});
+      });
+
+  /// The Seven Seals: the other copy (VGR's / MessageHub's), at the matching paragraph.
+  Future<void> _switchCopy() => whileBusy(context, () async {
+        final m = widget.message;
+        final other = m.otherCopy;
+        if (other == null) return;
+        await sealsCopy.set(other.copy == 'mh' ? 'hub' : 'vgr');
+        final here = _hereParagraph();
+        // Through the English paragraph both copies are matched to.
+        var at = 0;
+        final e = (m.align != null && here < m.align!.length) ? m.align![here] : null;
+        if (e != null && other.align != null) {
+          at = other.align!.indexWhere((x) => x >= e);
+          if (at < 0) at = 0;
+        }
+        if (!mounted) return;
+        await Navigator.of(context).pushReplacement(PageRouteBuilder(
+          pageBuilder: (_, __, ___) => ReaderScreen(message: other, initialParagraph: at > 0 ? at : null),
+          transitionDuration: const Duration(milliseconds: 150),
+          transitionsBuilder: (_, a, __, child) => FadeTransition(opacity: a, child: child),
+        ));
+      }, opensScreen: true);
 
   Widget _buildPages(Message m, ThemeData theme, Color textColor) {
     final settings = pageMode.value;
@@ -2659,7 +3041,7 @@ class _ReaderScreenState extends State<ReaderScreen> with SingleTickerProviderSt
               blocks: _pageBlocks(m, textColor),
               padding: EdgeInsets.fromLTRB(24 - _gutter, _pageTopInset + 20, 24, 40),
               gutter: _gutter,
-              gutterBuilder: (b, start) => start == 0 ? _linkMark(b.paragraph, _fontSize) : null,
+              gutterBuilder: (b, start) => start == 0 ? _linkMark(b.paragraph, _fontSize, page: true) : null,
               initialParagraph: _pageStart,
               sideways: settings.sideways,
               animate: settings.animate,
@@ -2773,4 +3155,62 @@ class _MiniPage extends CustomPainter {
 
   @override
   bool shouldRepaint(_MiniPage old) => !identical(old.lines, lines) || old.text != text;
+}
+
+/// Draws its paragraph again only when the spoken words come into it or leave it (not
+/// every paragraph each time the audio moves on).
+class _SpeakWatch extends StatefulWidget {
+  const _SpeakWatch({required this.index, required this.speaking, required this.builder});
+  final int index;
+  final ValueNotifier<(int, int, int)?> speaking;
+  final WidgetBuilder builder;
+
+  @override
+  State<_SpeakWatch> createState() => _SpeakWatchState();
+}
+
+class _SpeakWatchState extends State<_SpeakWatch> {
+  (int, int, int)? _mine;
+  bool _on = false; // the audio is playing (all the text greyed)
+
+  (int, int, int)? get _now {
+    final v = widget.speaking.value;
+    return v != null && v.$1 == widget.index ? v : null;
+  }
+
+  void _changed() {
+    final now = _now, on = widget.speaking.value != null;
+    if (now != _mine || on != _on) {
+      setState(() {
+        _mine = now;
+        _on = on;
+      });
+    }
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _mine = _now;
+    _on = widget.speaking.value != null;
+    widget.speaking.addListener(_changed);
+  }
+
+  @override
+  void didUpdateWidget(_SpeakWatch old) {
+    super.didUpdateWidget(old);
+    if (old.speaking != widget.speaking) {
+      old.speaking.removeListener(_changed);
+      widget.speaking.addListener(_changed);
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.speaking.removeListener(_changed);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.builder(context);
 }

@@ -10,6 +10,9 @@ param([string]$What = "text", [string]$Years = "", [string]$Lang = "ENG")
 $ErrorActionPreference = 'Continue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 $ProgressPreference = 'SilentlyContinue'   # makes Invoke-WebRequest much faster
+# Keep the PC awake while this runs (the screen may still turn off; that is fine).
+Add-Type -Namespace LW -Name Power -MemberDefinition '[DllImport("kernel32.dll")] public static extern uint SetThreadExecutionState(uint f);'
+[LW.Power]::SetThreadExecutionState([uint32]2147483649) | Out-Null   # ES_CONTINUOUS | ES_SYSTEM_REQUIRED
 
 $Lang = $Lang.ToUpper()
 if ($Lang -eq 'TAM') {
@@ -116,7 +119,11 @@ foreach ($it in $list) {
   if (Test-Path (Join-Path $dest "$($it.Code)$ext")) { $skip++; continue }
   $tmp = Join-Path $dest "$($it.Code).part"
   try {
-    Invoke-WebRequest -Uri $url -UseBasicParsing -UserAgent $ua -OutFile $tmp -TimeoutSec 1800
+    # Up to 3 tries (a short internet drop should not lose the file).
+    for ($try = 1; ; $try++) {
+      try { Invoke-WebRequest -Uri $url -UseBasicParsing -UserAgent $ua -OutFile $tmp -TimeoutSec 1800; break }
+      catch { if ($try -ge 3) { throw }; Write-Host ("  retry {0} for {1} ..." -f $try, $it.Code); Start-Sleep -Seconds (30 * $try) }
+    }
     Move-Item $tmp (Join-Path $dest $name) -Force
     $ok++
     Write-Host ("[{0}/{1}] {2}" -f $i, $list.Count, $name)

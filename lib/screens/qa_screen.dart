@@ -29,7 +29,7 @@ class QaItem {
   }
 }
 
-final _numbered = RegExp(r'^(?:\d+\s\s)?(\d{1,4})\.\s*');
+final _numbered = RegExp(r'^(?:\d+(?:-\d+)?\s\s)?(\d{1,4})\.\s*');
 
 /// "All Questions and Answers": every question of the series' messages, with its
 /// Q.number; tap one to read Brother Branham's answer.

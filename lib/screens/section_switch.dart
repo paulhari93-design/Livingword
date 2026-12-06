@@ -8,6 +8,8 @@ import 'bible_books_screen.dart';
 import 'bible_reader_screen.dart';
 import 'download_screen.dart';
 import 'home_screen.dart';
+import 'main_menu_screen.dart' show homeCardColors, homeCardVelvet;
+import '../theme/reading_theme.dart';
 import 'reader_screen.dart';
 import '../l10n.dart';
 
@@ -21,8 +23,18 @@ Future<void> _goTo(BuildContext context, Widget screen, {required bool bible}) a
       ? await LocalFiles.instance.bibleDownloaded
       : await LocalFiles.instance.messagesDownloaded;
   if (!have) {
+    // The other one too, if it isn't on the phone yet: offered beside it (unticked), and
+    // both come at the same time when ticked.
+    final otherMissing = bible
+        ? !await LocalFiles.instance.messagesDownloaded
+        : !await LocalFiles.instance.bibleDownloaded;
     final ok = await nav.push<bool>(MaterialPageRoute(
-      builder: (_) => DownloadScreen(offerMessages: !bible, offerBible: bible),
+      builder: (_) => DownloadScreen(
+        offerMessages: !bible || otherMissing,
+        offerBible: bible || otherMissing,
+        checkMessages: !bible,
+        checkBible: bible,
+      ),
     ));
     if (ok != true) return;
   }
@@ -115,20 +127,29 @@ class GoToBibleButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    Theme.of(context); // drawn again when the theme (page colour) changes
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 4),
       child: Tooltip(
         message: tr('பரிசுத்த வேதாகமம் / Holy Bible'),
+        // In the colours of the home page's cards (they follow the chosen theme).
         child: Material(
-          color: const Color(0xFF8D5524),
           borderRadius: BorderRadius.circular(8),
-          child: InkWell(
-            borderRadius: BorderRadius.circular(8),
-            onTap: () => _goTo(context, const BibleBooksScreen(), bible: true),
-            child: const SizedBox(
-              width: 34,
-              height: 34,
-              child: Icon(Icons.menu_book_rounded, size: 22, color: Colors.white),
+          clipBehavior: Clip.antiAlias,
+          child: Ink(
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(8),
+              gradient: homeCardVelvet(ThemeController.of(context).value),
+            ),
+            child: InkWell(
+              borderRadius: BorderRadius.circular(8),
+              onTap: () => _goTo(context, const BibleBooksScreen(), bible: true),
+              child: SizedBox(
+                width: 34,
+                height: 34,
+                child: Icon(Icons.menu_book_rounded,
+                    size: 22, color: homeCardColors(ThemeController.of(context).value).text),
+              ),
             ),
           ),
         ),

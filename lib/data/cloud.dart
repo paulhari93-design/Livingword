@@ -13,6 +13,7 @@ import 'search_db.dart';
 import 'verse_refs.dart';
 import 'news.dart';
 import 'places.dart';
+import 'audio.dart';
 import 'series.dart';
 import 'profile.dart';
 
@@ -265,6 +266,10 @@ class Cloud {
       try {
         await _syncPlaces();
       } catch (_) {}
+      // Which messages have a recording (the audio player).
+      try {
+        await _syncAudio();
+      } catch (_) {}
       // English-only readers: just the English messages.
       if (appProfile.englishOnly) return await _syncLang('en', onProgress: onProgress, fetchNew: fetchNew);
       // Tamil first (it must succeed); English is optional (may not be uploaded yet).
@@ -449,6 +454,37 @@ class Cloud {
     await files.writeString('places.json', json);
     await files.writeString('places.version', version);
     await PlaceStore.instance.load(again: true);
+  }
+
+  /// catalog/audio and catalog/audio_ta {version, json}: code -> recording (link, seconds,
+  /// bytes), saved as audio_index.json / audio_index_ta.json.
+  Future<void> _syncAudio() async {
+    for (final store in [AudioStore.english, AudioStore.tamil, AudioStore.merged]) {
+      final files = LocalFiles.instance;
+      final name = store.indexFile.replaceAll('.json', '');
+      final data = await _getData(
+          store.lang == 'en' ? 'catalog/audio' : (store.lang == 'mx' ? 'catalog/audio_mx' : 'catalog/audio_ta'));
+      final json = data?['json'] as String?;
+      final version = data?['version']?.toString();
+      if (json == null || version == null) continue;
+      final mine = await files.readString('$name.version');
+      if (mine == version && await files.readString(store.indexFile) != null) continue;
+      await files.writeString(store.indexFile, json);
+      await files.writeString('$name.version', version);
+      await store.load(again: true);
+    }
+    // While online: bring the timings of the recordings already on the phone up to date
+    // (new switch points for English + Tamil, corrected times), so they work offline too.
+    for (final store in [AudioStore.tamil, AudioStore.english]) {
+      unawaited(store.refreshTimings().catchError((_) {}));
+    }
+  }
+
+  /// audio/<code> (English) or audio_ta/<code> (Tamil): when each paragraph and sentence
+  /// starts in that message's recording.
+  Future<Map<String, dynamic>?> audioTimes(String code, String lang) async {
+    await _ready();
+    return _getData(lang == 'en' ? 'audio/$code' : (lang == 'mx' ? 'audio_mx/$code' : 'audio_ta/$code'));
   }
 
   // ---------------- Feedback ----------------

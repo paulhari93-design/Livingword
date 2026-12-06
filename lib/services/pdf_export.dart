@@ -5,10 +5,12 @@ import 'dart:ui' as ui;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_file_dialog/flutter_file_dialog.dart';
+import 'package:share_plus/share_plus.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 import '../l10n.dart';
+import '../widgets/book_justify.dart';
 
 /// One block of the PDF: a title, an info line, a paragraph or a verse.
 class PdfBlock {
@@ -27,11 +29,27 @@ class PdfExport {
   // A4 in points, margins, and how sharp the pages are.
   static const double _w = 595, _h = 842, _margin = 48, _scale = 2.0;
 
-  static Future<bool> save({required String fileName, required List<PdfBlock> blocks}) async {
-    final pages = await _drawPages(blocks);
+  /// [progress]: how far it is (0..1), for the bar while it is being saved.
+  static Future<bool> save(
+      {required String fileName,
+      required List<PdfBlock> blocks,
+      ValueNotifier<double>? progress,
+      VoidCallback? beforeSaving,
+      bool share = false}) async {
+    final pages = await _drawPages(blocks, progress);
     // Putting the pages into the PDF file is heavy work: done in the background, so the
     // app does not freeze while a long message is saved.
     final bytes = await compute(_makePdf, pages);
+    progress?.value = 1;
+    beforeSaving?.call();
+    if (share) {
+      // Share: the PDF goes to WhatsApp, Gmail, Drive… (the phone's share list).
+      final dir = await getTemporaryDirectory();
+      final file = File('${dir.path}${Platform.pathSeparator}$fileName');
+      await file.writeAsBytes(bytes, flush: true);
+      await SharePlus.instance.share(ShareParams(files: [XFile(file.path, mimeType: 'application/pdf')]));
+      return false; // (no "saved" message)
+    }
     if (Platform.isWindows || Platform.isMacOS || Platform.isLinux) {
       // On a computer: saved in the Downloads folder, and the folder opens with it selected.
       final dir = await getDownloadsDirectory() ?? await getApplicationDocumentsDirectory();
@@ -50,23 +68,58 @@ class PdfExport {
     return path != null;
   }
 
-  /// Runs [save] with "please wait" and "saved" messages.
+  /// Runs [save] with a progress bar ("the book is being saved") and a "saved" message.
   static Future<void> saveWithMessages(BuildContext context,
-      {required String fileName, required List<PdfBlock> blocks}) async {
+      {required String fileName, required List<PdfBlock> blocks, bool share = false}) async {
     final messenger = ScaffoldMessenger.of(context);
-    messenger.showSnackBar(const SnackBar(
-      content: Tr('PDF தயாராகிறது… / Making the PDF…'),
-      duration: Duration(minutes: 2),
-    ));
+    final nav = Navigator.of(context, rootNavigator: true);
+    final progress = ValueNotifier<double>(0);
+    var open = true;
+    showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (c) => PopScope(
+        canPop: false,
+        child: AlertDialog(
+          title: share
+              ? const Tr('PDF தயாராகிறது / Making the PDF')
+              : const Tr('PDF ஆக சேமிக்கப்படுகிறது / Saving as PDF'),
+          content: ValueListenableBuilder<double>(
+            valueListenable: progress,
+            builder: (_, v, __) => Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                share
+                    ? const Tr('பகிர்வதற்கு PDF தயாராகிறது… / Getting the PDF ready to share…')
+                    : const Tr('புத்தகம் இப்போது சேமிக்கப்படுகிறது… / The book is now being saved…'),
+                const SizedBox(height: 16),
+                LinearProgressIndicator(value: v, minHeight: 6, borderRadius: BorderRadius.circular(3)),
+                const SizedBox(height: 8),
+                Text('${(v * 100).round()}%', textAlign: TextAlign.right),
+              ],
+            ),
+          ),
+        ),
+      ),
+    ).whenComplete(() => open = false);
+    void close() {
+      if (open) nav.pop();
+      open = false;
+    }
     try {
-      final ok = await save(fileName: fileName, blocks: blocks);
-      messenger.hideCurrentSnackBar();
+      // (The pages are drawn first; the system's "save as" comes after the bar is gone.)
+      final ok =
+          await save(fileName: fileName, blocks: blocks, progress: progress, beforeSaving: close, share: share);
+      close();
       if (ok) {
         messenger.showSnackBar(const SnackBar(content: Tr('PDF சேமிக்கப்பட்டது / PDF saved')));
       }
     } catch (e) {
-      messenger.hideCurrentSnackBar();
+      close();
       messenger.showSnackBar(SnackBar(content: Text('PDF could not be made: $e')));
+    } finally {
+      Future<void>.delayed(const Duration(seconds: 1), progress.dispose);
     }
   }
 
@@ -75,7 +128,7 @@ class PdfExport {
       '${name.replaceAll(RegExp(r'[\\/:*?"<>|]'), ' ').replaceAll(RegExp(r'\s+'), ' ').trim()}.pdf';
 
   /// Lays the blocks out on A4 pages (never cutting a line in half) and returns PNG pages.
-  static Future<List<Uint8List>> _drawPages(List<PdfBlock> blocks) async {
+  static Future<List<Uint8List>> _drawPages(List<PdfBlock> blocks, [ValueNotifier<double>? progress]) async {
     const contentWidth = _w - 2 * _margin;
     const bottomLimit = _h - _margin;
 
@@ -85,12 +138,24 @@ class PdfExport {
     var done = 0;
     for (final b in blocks) {
       // Now and then let the screen draw (a long message has hundreds of paragraphs).
-      if (++done % 15 == 0) await Future<void>.delayed(Duration.zero);
-      final tp = TextPainter(
-        text: b.span,
-        textAlign: b.align,
-        textDirection: TextDirection.ltr,
-      )..layout(maxWidth: contentWidth);
+      if (++done % 15 == 0) {
+        progress?.value = 0.4 * done / blocks.length;
+        await Future<void>.delayed(Duration.zero);
+      }
+      // Justified like book mode: lines evenly full, like a printed book.
+      var span = b.span;
+      var align = b.align;
+      if (align == TextAlign.justify) {
+        final book = bookJustify(span, contentWidth, TextScaler.noScaling);
+        if (book != null) {
+          span = book;
+          align = TextAlign.start;
+        }
+      }
+      final tp = TextPainter(text: span, textAlign: align, textDirection: TextDirection.ltr);
+      final gaps = bookGapSizes(span);
+      if (gaps != null) tp.setPlaceholderDimensions(gaps);
+      tp.layout(maxWidth: contentWidth);
       final lines = tp.computeLineMetrics();
       if (lines.isEmpty) continue;
 
@@ -132,6 +197,7 @@ class PdfExport {
 
     final out = <Uint8List>[];
     for (var i = 0; i < pages.length; i++) {
+      progress?.value = 0.4 + 0.5 * i / pages.length;
       if (pages[i].isEmpty) continue;
       await Future<void>.delayed(Duration.zero);
       final recorder = ui.PictureRecorder();
@@ -171,7 +237,7 @@ class PdfExport {
   }
 
   /// Text styles for the PDF (black text on white paper).
-  static const TextStyle body = TextStyle(fontSize: 12.5, height: 1.6, color: Colors.black);
+  static const TextStyle body = TextStyle(fontSize: 14, height: 1.6, color: Colors.black);
   static const TextStyle title =
       TextStyle(fontSize: 19, height: 1.4, fontWeight: FontWeight.w700, color: Colors.black);
   static const TextStyle info = TextStyle(fontSize: 11, height: 1.5, color: Color(0xFF444444));

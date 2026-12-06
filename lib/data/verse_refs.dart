@@ -98,6 +98,21 @@ class VerseRefs {
     return out;
   }
 
+  /// How many message paragraphs speak of each verse of [book] (chapter × 1000 + verse),
+  /// counted in the first of [langs] that has the verse (the list opens in that language).
+  Future<Map<int, int>> quotedCounts(List<String> langs, int book) async {
+    final out = <int, int>{};
+    for (final l in langs) {
+      (await _book(l, book)).forEach((k, refs) {
+        if (refs.isEmpty) return;
+        final i = k.indexOf(':');
+        final c = int.tryParse(k.substring(0, i)), v = int.tryParse(k.substring(i + 1));
+        if (c != null && v != null) out.putIfAbsent(c * 1000 + v, () => refs.length);
+      });
+    }
+    return out;
+  }
+
   final Map<String, Future<Map<String, Map<int, List<int>>>>> _byMessage = {};
 
   /// For one message: each paragraph that quotes the Bible -> the verses it quotes, as

@@ -7,6 +7,7 @@ import 'message_lang_switch.dart';
 import 'reader_screen.dart';
 import 'section_switch.dart';
 import 'swipe.dart';
+import '../widgets/busy.dart';
 
 /// The paragraph in [to] that matches paragraph [p] of [from] (Tamil ↔ English),
 /// using the matching saved with the Tamil message, else the same position.
@@ -118,8 +119,11 @@ class _SplitReaderScreenState extends State<SplitReaderScreen> {
     _single('ta');
   }
 
-  /// Leaves the split view for one language, at the paragraph being read.
-  Future<void> _single(String lang) async {
+  /// Leaves the split view for one language, at the paragraph being read (a loading
+  /// circle meanwhile).
+  Future<void> _single(String lang) => whileBusy(context, () => _doSingle(lang), opensScreen: true);
+
+  Future<void> _doSingle(String lang) async {
     final message = lang == 'en' ? widget.english : widget.tamil;
     final p = _link.currentParagraph(lang);
     await messageLang.set(lang);

@@ -5,6 +5,8 @@ import 'package:flutter/foundation.dart';
 import '../models/message.dart';
 import 'local_files.dart';
 import 'prefs.dart';
+import 'profile.dart';
+import 'tamil_choices.dart';
 
 /// Folder on the phone for each language: Tamil in messages/, English in messages_en/.
 String messageFolder(String lang) => lang == 'en' ? 'messages_en' : 'messages';
@@ -13,7 +15,12 @@ String messageFolder(String lang) => lang == 'en' ? 'messages_en' : 'messages';
 class MessageLangController extends ValueNotifier<String> {
   MessageLangController() : super('ta') {
     _load();
+    appProfile.addListener(notifyListeners);
   }
+
+  /// Tamil only: always the Tamil messages; English only: always the English.
+  @override
+  String get value => appProfile.tamilOnly ? 'ta' : (appProfile.englishOnly ? 'en' : super.value);
   static const _key = 'message_lang';
 
   Future<void> _load() async {
@@ -111,7 +118,16 @@ class Library {
   /// at the next check (lib/data/cloud.dart).
   final Set<String> broken = {};
 
+  /// The message to show. The Seven Seals are always VGR's copy (a MessageHub copy that
+  /// older publishes sent with them is not shown).
   Future<Message> message(MessageInfo info) async {
+    final m = await _message(info);
+    final other = m.otherCopy;
+    if (other == null) return m;
+    return m.copy == 'mh' ? other : m;
+  }
+
+  Future<Message> _message(MessageInfo info) async {
     final key = '${info.lang}/${info.code}';
     final cached = _messages.remove(key);
     if (cached != null) {

@@ -49,6 +49,13 @@ class ReadingProgress extends ChangeNotifier {
   Map<String, HistoryEntry> _history = {};
   bool _loaded = false;
 
+  /// Read again from what is saved (after a backup was restored).
+  Future<void> reload() {
+    _loaded = false;
+    _history = {};
+    return load();
+  }
+
   Future<void> load() async {
     if (_loaded) return;
     _loaded = true;
